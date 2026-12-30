@@ -7,18 +7,20 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { File } from 'node:buffer';
+import { ReadableStream } from 'node:stream/web';
 import { createHash } from 'node:crypto';
 
-import { install, world, ME } from '../testing/fake-classroom.js';
+import { install, world, answer, rubric, ME } from '../testing/fake-classroom.js';
 import { scrapeClassroom, cacheFromArchive } from '../web/src/scraper/scrapeEngine.js';
+import { getFileMetadata, withExtension } from '../web/src/scraper/driveApi.js';
 import { googleFetch } from '../web/src/scraper/googleFetch.js';
 import { extractDriveFileId as webDriveId, extractAttachments as webAttachments, normalizeCourseWork } from '../web/src/scraper/normalize.js';
 import * as engineParser from '../src/parsers/classroom.js';
-import { GoogleSession } from '../web/src/scraper/googleAuth.js';
+import { GoogleSession, parseClassroomUrl } from '../web/src/scraper/googleAuth.js';
 import { explain } from '../web/src/scraper/reasons.js';
 import { assembleArchive, buildGraph, makeShareable, encodeSharePayload, decodeSharePayload } from '../web/src/archive/format.js';
 import { eachAttachment, summarize, reportText, retryableCount } from '../web/src/archive/report.js';
-import { exportZip } from '../web/src/archive/exporter.js';
+import { exportZip, exportShareZip, exportJson } from '../web/src/archive/exporter.js';
 import { importFile } from '../web/src/archive/importer.js';
 import { readZip, writeZip } from '../web/src/util/zip.js';
 import { crc32, Sha256, fingerprint } from '../web/src/util/checksum.js';
@@ -108,6 +110,7 @@ test('every word survives: titles, descriptions, answers, grades and Google’s 
   const main = all.find((m) => m.title === 'כל סוגי הקבצים');
   assert.equal(main.submissions[0].grade, 92);
   assert.equal(main.submissions[0].late, true);
+  assert.deepEqual(main.rubric, rubric);
   assert.equal(main.due_date, '2026-02-03T21:59:00Z');
   assert.ok(all.find((m) => m.title === 'My work on an assignment that is no longer available'));
 });
@@ -259,7 +262,7 @@ test('a .zip that was cut short still opens and lists what is gone', async () =>
   assert.ok(loaded.integrity.missing.length + loaded.integrity.damaged.length > 0);
   assert.equal(loaded.integrity.ok + loaded.integrity.missing.length + loaded.integrity.damaged.length, first.files.size);
   assert.deepEqual(loaded.archive, JSON.parse(JSON.stringify(first.archive)));
-  await assert.rejects(importFile(new File([zip.slice(0, 500)], 'stub.zip')), /index is damaged|missing manifest/);
+  await assert.rejects(importFile(new File([zip.slice(0, 500)], 'stub.zip')), /cut short before its index/);
   await assert.rejects(importFile(new File([], 'empty.zip')), /empty/);
 });
 
@@ -361,7 +364,7 @@ test('switching downloads off is recorded, not hidden', async () => {
   assert.equal(files.size, 0);
   assert.equal(summarize(archive.graph).totals.not_asked, 1);
   assert.equal(archive.report.complete, false);
-  assert.ok(archive.report.lists.some((l) => l.list === 'Course' && l.course === 'gone' && l.state === 'failed'));
+  assert.ok(archive.report.lists.some((l) => l.list === 'Class' && l.course === 'gone' && l.state === 'failed'));
 });
 
 test('parallel requests share one renewal when the sign-in expires', async () => {
@@ -413,10 +416,12 @@ for (const [tool, extractAttachments, extractDriveFileId] of [
   assert.equal(extractDriveFileId('https://docs.google.com/forms/d/e/1FAIpQLSabcdefghijklm/viewform'), null);
 });
 
+const PRIVATE = ['מייצרת אנרגיה', '"grade"', 'assignedGrade', 'someone', ME, '"raw"', 'file-mine-', 'My Submission', 'My work on', 'טיוטה', 'הסרטון שלי'];
+
 test('share links leave out grades, answers and the account', async () => {
   const shared = makeShareable({ ...first.archive, meta: { ...first.archive.meta, account: 'someone' } });
   const text = JSON.stringify(await decodeSharePayload(await encodeSharePayload(shared)));
-  for (const secret of ['מייצרת אנרגיה', '"grade"', 'assignedGrade', 'someone', ME, '"raw"']) assert.ok(!text.includes(secret), secret);
+  for (const secret of [...PRIVATE, 'local_path":"']) assert.ok(!text.includes(secret), secret);
 });
 
 test('buildGraph never drops an item, whatever its topic says', () => {
@@ -447,4 +452,332 @@ test('checksums agree with Node’s own', async () => {
     assert.equal((await fingerprint(new Blob([bytes]))).sha256, sha(bytes));
   }
   assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+});
+
+// ---------- found in review ----------
+
+const reply = (body, status = 200, type = 'application/json') => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': type } });
+const refuse = (status, reason) => reply({ error: { code: status, message: reason, errors: [{ reason }] } }, status);
+
+/** One class with one assignment; `change(url, ctx)` may answer first. */
+function tiny(materials, change = () => null, extra = {}) {
+  return {
+    transport: async (address, ctx) => {
+      const url = new URL(address);
+      const own = await change(url, ctx);
+      if (own) return own;
+      const path = url.pathname;
+      if (path.endsWith('/userProfiles/me')) return reply({ id: ME });
+      if (path === '/v1/courses') return reply({ courses: [{ id: 'c1', name: 'Class', ownerId: 't' }] });
+      if (path.endsWith('/courseWork')) return reply({ courseWork: [{ id: 'w', title: 'W', creationTime: WHEN, workType: 'ASSIGNMENT', materials, ...extra }] });
+      if (path.startsWith('/v1/')) return reply({});
+      return refuse(404, 'notFound');
+    }
+  };
+}
+const driveFile = (id, title = id) => ({ driveFile: { driveFile: { id, title } } });
+const onDrive = (known) => (url, ctx) => {
+  const file = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname)?.[1];
+  if (!known[file]) return null;
+  if (url.searchParams.get('alt') === 'media') return known[file].media?.(ctx) ?? reply(known[file].text, 200, known[file].mimeType);
+  return known[file].meta?.(ctx) ?? reply({ id: file, name: file, modifiedTime: 'day-1', capabilities: { canDownload: true }, ...known[file], text: undefined });
+};
+const only = (archive) => attachments(archive)[0];
+
+test('Stop while Google waits for a click ends the wait, and the next try asks again', async () => {
+  const session = new GoogleSession('client', ['a']);
+  let shown = 0;
+  let open = false;
+  session.tokenClient = { requestAccessToken: () => setTimeout(() => session.settle(open ? { access_token: 'new', expires_in: 3600 } : { error: 'popup_failed_to_open' }), 1) };
+  session.onNeedClick = () => { shown += 1; return new Promise(() => {}); };
+  const waiting = session.getToken();
+  while (!shown) await new Promise((r) => { setTimeout(r, 1); });
+  session.cancelRenewal();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  open = true;
+  assert.equal(await session.getToken(), 'new');
+});
+
+test('another person’s sign-in is never used, not even while it is being checked', async () => {
+  const real = globalThis.fetch;
+  const session = new GoogleSession('client', ['a']);
+  Object.assign(session, { userId: 'me', accessToken: 'mine', expiresAt: 0 });
+  session.tokenClient = { requestAccessToken: () => setTimeout(() => session.settle({ access_token: 'theirs', expires_in: 3600 }), 1) };
+  try {
+    globalThis.fetch = async () => { assert.equal(session.accessToken, 'mine'); return reply({ id: 'someone-else' }); };
+    await assert.rejects(session.getToken(), /different Google account/);
+    assert.equal(session.accessToken, 'mine');
+    assert.equal(session.isSignedIn, false);
+    globalThis.fetch = async () => reply({}, 403); // Google does not say who it is: not good enough.
+    await assert.rejects(session.getToken(), /did not confirm/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('a class that is not in the account is reported, never called complete', async () => {
+  const { archive } = await run({}, { courseFilterIds: ['999'] });
+  assert.equal(archive.report.complete, false);
+  assert.deepEqual(archive.report.lists.map((l) => [l.state, l.code]), [['failed', 'no_course']]);
+});
+
+test('an earlier copy never hides an error, and is never thrown away', async () => {
+  const text = 'version one';
+  const good = { a: { mimeType: 'text/plain', name: 'a.txt', text } };
+  const old = await run(tiny([driveFile('a')], onDrive(good)));
+  const file = await importFile(new File([await exportZip(old.archive, blobs(old.files))], 'x.zip'));
+  const again = async (changes) => {
+    const next = await run(tiny([driveFile('a')], onDrive({ a: { ...good.a, modifiedTime: 'day-2', ...changes } })), { cache: await cacheFromArchive(file) });
+    const kept = only(next.archive);
+    assert.equal(await next.files.get(kept.local_path).blob.text(), text);
+    return { ...kept, complete: next.archive.report.complete, retryable: retryableCount(next.archive.graph, next.archive.report) };
+  };
+  const down = await again({ meta: () => refuse(503, 'backendError') });
+  assert.deepEqual([down.status, down.code, down.complete, down.retryable, down.modified_at], ['partial', 'busy', false, 1, 'day-1']);
+  const offline = await again({ media: () => refuse(503, 'backendError') });
+  assert.deepEqual([offline.status, offline.code, offline.complete], ['partial', 'busy', false]);
+  const locked = await again({ capabilities: { canDownload: false } });
+  assert.deepEqual([locked.status, locked.code, locked.complete], ['partial', 'download_off', false]);
+  const gone = await again({ meta: () => refuse(404, 'notFound') });
+  assert.equal(gone.status, 'complete');
+  assert.match(gone.note, /no longer gives access/);
+});
+
+test('when Google does not say who is asking, missing drafts are reported and asked for again', async () => {
+  let silent = true;
+  const google = install({ transport: (url, ctx) => (silent && url.endsWith('/userProfiles/me') ? refuse(503, 'backendError') : answer(url, ctx)) });
+  const session = fakeSession(google);
+  const one = await scrapeClassroom({ session, includeDrive: false, courseFilterIds: ['7'] });
+  const a = assembleArchive(one, { generatedAt: WHEN });
+  assert.equal(a.graph.courses[0].topics[0].materials.length, 1);
+  assert.ok(a.report.lists.some((l) => l.state === 'failed' && /drafts/.test(l.list)));
+  silent = false;
+  const b = assembleArchive(await scrapeClassroom({ session, includeDrive: false, courseFilterIds: ['7'], cache: one.cache }), { generatedAt: WHEN });
+  google.restore();
+  assert.equal(b.graph.courses[0].topics[0].materials.length, 2);
+});
+
+test('a link to a file that could not be read is not called a website', async () => {
+  const link = (url, title) => [{ link: { url, ...(title ? { title } : {}) } }];
+  const read = async (url, respond) => {
+    const { archive } = await run(tiny(link(url), (u, ctx) => (u.hostname === 'files.example' ? respond(ctx) : null)));
+    return { ...only(archive), complete: archive.report.complete };
+  };
+  const blocked = await read('https://files.example/exam.pdf', () => { throw new TypeError('Failed to fetch'); });
+  assert.deepEqual([blocked.status, blocked.code, blocked.complete], ['partial', 'linked_file', false]);
+  const busy = await read('https://files.example/exam.pdf', () => reply('x', 503, 'text/html'));
+  assert.deepEqual([busy.code, busy.retryable], ['linked_file_busy', true]);
+  const page = await read('https://files.example/lesson', () => reply('<p>', 200, 'text/html'));
+  assert.deepEqual([page.status, page.code, page.complete], ['link_only', 'web_page', true]);
+  const odd = await read('https://files.example/50%.pdf', () => reply('%PDF', 200, 'application/pdf'));
+  assert.deepEqual([odd.status, odd.filename], ['complete', 'file.pdf']);
+});
+
+test('a file and a folder of one name get different places', async () => {
+  const folder = 'application/vnd.google-apps.folder';
+  const { files, archive } = await run(tiny([driveFile('data'), driveFile('dir'), driveFile('mine')], (url) => {
+    if (url.pathname === '/drive/v3/files') return reply({ files: url.searchParams.get('q').includes("'dir'") ? [{ id: 'k', name: 'k.txt', mimeType: 'text/plain' }] : [{ id: 'k2', name: 'k.txt', mimeType: 'text/plain' }] });
+    return onDrive({
+      data: { name: 'data', mimeType: 'application/octet-stream', text: 'x' }, dir: { name: 'data', mimeType: folder },
+      mine: { name: 'My submission', mimeType: folder }, k: { name: 'k.txt', mimeType: 'text/plain', text: 'y' }, k2: { name: 'k.txt', mimeType: 'text/plain', text: 'z' }
+    })(url);
+  }));
+  const paths = [...files.keys()].map((p) => p.split('/').slice(4).join('/')).sort();
+  assert.deepEqual(paths, ['My submission (2)/k.txt', 'data', 'data (2)/k.txt']);
+  assert.equal(archive.report.complete, true);
+});
+
+test('a folder that could only partly be listed keeps what it has and says so', async () => {
+  const folder = (next) => tiny([driveFile('dir')], (url) => {
+    if (url.pathname === '/drive/v3/files') return url.searchParams.get('pageToken') ? next(url) : reply({ files: [{ id: 'k', name: 'k.txt' }], nextPageToken: 'p2' });
+    return onDrive({ dir: { mimeType: 'application/vnd.google-apps.folder' }, k: { name: 'k.txt', mimeType: 'text/plain', text: 'y' } })(url);
+  });
+  for (const next of [() => refuse(503, 'backendError'), () => reply({ files: [{ id: 'k', name: 'k.txt' }], nextPageToken: 'p2' })]) {
+    const { archive, files } = await run(folder(next));
+    assert.equal(files.size, 1);
+    assert.equal(only(archive).status, 'partial');
+    assert.match(only(archive).reason, /Only 1 files of this folder/);
+    assert.equal(archive.report.complete, false);
+  }
+});
+
+test('an item edited while its list is read keeps the newer text, and the counts still match', async () => {
+  const item = (title, updateTime) => ({ id: 'w', title, updateTime, creationTime: WHEN });
+  const { archive } = await run(tiny([], (url) => {
+    if (!url.pathname.endsWith('/courseWork')) return null;
+    return url.searchParams.get('pageToken') ? reply({ courseWork: [item('new', '2')] }) : reply({ courseWork: [item('old', '1')], nextPageToken: 'p2' });
+  }));
+  assert.equal(archive.graph.courses[0].topics[0].materials[0].title, 'new');
+  assert.equal(archive.report.counts_match, true);
+});
+
+test('work on an assignment whose list failed is not said to be deleted', async () => {
+  const { archive } = await run(tiny([], (url) => {
+    if (url.pathname.endsWith('/courseWork')) return refuse(403, 'PERMISSION_DENIED');
+    return url.pathname.endsWith('/studentSubmissions') ? reply({ studentSubmissions: [{ id: 's', courseWorkId: 'w', state: 'TURNED_IN' }] }) : null;
+  }));
+  assert.equal(archive.graph.courses[0].topics[0].materials[0].title, 'My work on an assignment that could not be read');
+});
+
+test('rubrics: read where Google allows it, and a refusal is stated once per class', () => {
+  const lists = first.archive.report.lists.filter((l) => l.list === 'Rubrics');
+  assert.deepEqual(lists.find((l) => l.course === 'היסטוריה').state, 'not_asked');
+  assert.ok(lists.filter((l) => l.course !== 'היסטוריה').every((l) => l.state === 'complete'));
+  assert.match(reportText(first.archive), /NOT PART OF THIS ARCHIVE[\s\S]*Rubrics in “היסטוריה”: Google does not show/);
+});
+
+test('requests: progress resets the patience, exports start over, unclear refusals pass', async () => {
+  const real = globalThis.fetch;
+  const session = { getToken: async () => 't', sleep: async () => {} };
+  const dropping = (from, to, end) => new Response(new ReadableStream({
+    pull(c) { if (from < to) { c.enqueue(new Uint8Array(1).fill(from)); from = to; } else if (end) c.close(); else c.error(new TypeError('dropped')); }
+  }), { status: from ? 206 : 200 });
+  try {
+    let calls = 0;
+    globalThis.fetch = async (_, { headers }) => {
+      calls += 1;
+      const from = Number(/=(\d+)/.exec(headers.Range || '=0')[1]);
+      return dropping(from, from + 1, from === 19);
+    };
+    assert.equal((await googleFetch(session, 'https://www.googleapis.com/f', { responseType: 'blob' })).size, 20);
+    assert.equal(calls, 20);
+    calls = 0;
+    const ranges = [];
+    globalThis.fetch = async (_, { headers }) => { calls += 1; ranges.push(headers.Range); return dropping(0, 1, calls === 3); };
+    assert.equal((await googleFetch(session, 'https://www.googleapis.com/e', { responseType: 'blob', resume: false })).size, 1);
+    assert.deepEqual(ranges, [undefined, undefined, undefined]);
+    calls = 0;
+    globalThis.fetch = async () => { calls += 1; return calls < 3 ? reply('<html>Sorry', 403, 'text/html') : reply({ ok: 1 }); };
+    assert.deepEqual(await googleFetch(session, 'https://www.googleapis.com/h'), { ok: 1 });
+    globalThis.fetch = async () => refuse(403, 'dailyLimitExceeded');
+    await assert.rejects(googleFetch(session, 'https://www.googleapis.com/q'), (err) => explain(err).code === 'daily_limit');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('small things: extensions, class addresses, resource keys', async () => {
+  assert.equal(withExtension('Unit 1.5', 'application/pdf'), 'Unit 1.5.pdf');
+  assert.equal(withExtension('photo.JPEG', 'image/jpeg'), 'photo.JPEG');
+  assert.equal(withExtension('list.csv', 'application/vnd.ms-excel'), 'list.csv');
+  assert.equal(withExtension('main.py', 'text/x-python'), 'main.py');
+  assert.equal(parseClassroomUrl('https://classroom.google.com/u/1/w/NzE/t/all'), 'NzE');
+  const real = globalThis.fetch;
+  const session = { getToken: async () => 't' };
+  globalThis.fetch = async (_, { headers }) => reply({ key: headers['X-Goog-Drive-Resource-Keys'] });
+  try {
+    assert.equal((await getFileMetadata(session, 'f', { resourceKey: 'k' })).key, 'f/k');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('the local engine gives the same attachment twice two identities', () => {
+  const twice = engineParser.extractAttachments([{ link: { url: 'https://a.example' } }, { link: { url: 'https://a.example' } }], 'm');
+  assert.equal(new Set(twice.map((a) => a.id)).size, 2);
+});
+
+const reopened = (loaded) => new Map([...loaded.files].map(([p, blob]) => [p, { blob }]));
+const inside = async (blob, name) => (await (await readZip(blob)).entries.find((e) => e.name === name).blob()).text();
+
+test('a .json says that the files are not in it', async () => {
+  const loaded = await importFile(new File([exportJson(first.archive)], 'a.json'));
+  assert.deepEqual([loaded.integrity.textOnly, loaded.integrity.complete, loaded.integrity.expected], [true, false, first.files.size]);
+  const packed = await exportZip(loaded.archive, new Map());
+  assert.match(await inside(packed, 'REPORT.txt'), new RegExp(`THIS COPY IS NOT WHOLE: ${first.files.size} `));
+  assert.match(await inside(packed, 'README.txt'), /Files: +0/);
+});
+
+test('exporting a damaged archive again names the damage inside the new .zip', async () => {
+  const { entries } = await readZip(zip);
+  const [lost, hurt] = entries.filter((e) => e.name.startsWith('files/') && e.size > 100);
+  const list = [];
+  for (const e of entries) {
+    if (e === lost) continue;
+    const bytes = await bytesOf(await e.blob());
+    if (e === hurt) bytes[9] ^= 1;
+    list.push({ name: e.name, blob: new Blob([bytes]), crc32: crc32(bytes) });
+  }
+  const loaded = await importFile(new File([writeZip(list)], 'x.zip'));
+  const again = await exportZip(loaded.archive, reopened(loaded));
+  const report = await inside(again, 'REPORT.txt');
+  assert.ok(report.includes('MISSING FROM THIS COPY (1)') && report.includes(lost.name.slice(6)));
+  assert.ok(report.includes('DAMAGED IN THIS COPY (1)') && report.includes(hurt.name.slice(6)));
+  const sums = await inside(again, 'CHECKSUMS.sha256');
+  const right = sha(await bytesOf(await hurt.blob()));
+  assert.ok(sums.includes(`${right}  ${hurt.name}`), 'any checksum tool sees the damage');
+  assert.deepEqual((await importFile(new File([again], 'y.zip'))).integrity.damaged.map((d) => d.path), [hurt.name.slice(6)]);
+});
+
+test('a damaged, changed or absent main index is said, whatever else is fine', async () => {
+  const { entries } = await readZip(zip);
+  const pack = async (change) => {
+    const list = [];
+    for (const e of entries) {
+      const blob = e.name === 'manifest.json' ? await change(e) : await e.blob();
+      if (blob) list.push({ name: e.name, blob, crc32: blob.crc ?? crc32(await bytesOf(blob)) });
+    }
+    return importFile(new File([writeZip(list)], 'x.zip'));
+  };
+  const broken = await pack(async (e) => Object.assign(await e.blob(), { crc: 1 }));
+  const absent = await pack(() => null);
+  const edited = await pack(async (e) => new Blob([(await (await e.blob()).text()).replace('כל סוגי הקבצים', 'כותרת אחרת')]));
+  for (const loaded of [broken, absent, edited]) {
+    assert.deepEqual([loaded.integrity.complete, loaded.integrity.index.length, loaded.integrity.missing.length], [false, 1, 0]);
+  }
+});
+
+test('a cut .zip from a streaming tool gives back everything before the cut', async () => {
+  // Sizes after the data, as macOS and streaming tools write them.
+  const parts = [];
+  const { entries } = await readZip(zip);
+  for (const e of entries.slice(0, 20)) {
+    const data = await bytesOf(await e.blob());
+    const name = new TextEncoder().encode(e.name);
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true); head.setUint16(6, 0x0808, true); head.setUint16(26, name.length, true);
+    const tail = new DataView(new ArrayBuffer(16));
+    tail.setUint32(0, 0x08074b50, true); tail.setUint32(4, crc32(data), true); tail.setUint32(8, data.length, true); tail.setUint32(12, data.length, true);
+    parts.push(head, name, data, tail);
+  }
+  const loaded = await importFile(new File([new Blob(parts).slice(0, -50)], 'x.zip'));
+  assert.equal(loaded.integrity.truncated, true);
+  assert.equal(loaded.integrity.ok, 14); // 20 entries, less 5 documents and the one that was cut.
+});
+
+test('zeros after a good .zip, and several files of one name, do no harm', async () => {
+  const padded = await importFile(new File([zip, new Uint8Array(200_000)], 'x.zip'));
+  assert.deepEqual([padded.integrity.truncated, padded.integrity.complete], [false, true]);
+  const { entries } = await readZip(zip);
+  const list = [];
+  for (const e of entries) {
+    if (e.name.startsWith('files/')) list.push({ name: e.name, blob: new Blob(['stale']), crc32: crc32(new TextEncoder().encode('stale')) });
+    list.push({ name: e.name, blob: await e.blob(), crc32: e.crc32 });
+  }
+  assert.equal((await importFile(new File([writeZip(list)], 'x.zip'))).integrity.complete, true);
+});
+
+test('a hostile archive cannot leave its folder or break the page', async () => {
+  const attachment = { id: 'a', filename: 7, local_path: '../../etc/evil.txt', status: 'complete', downloaded_files: [{ local_path: '..\\..\\etc/evil.txt' }] };
+  const graph = { courses: [{ id: 1, name: 5, topics: [{ id: 't', title: {}, materials: [{ id: 'm', type: 3, choices: 'abc', submissions: {}, attachments: [attachment] }] }] }] };
+  const loaded = await importFile(new File([JSON.stringify({ format: 'classroom-archive', version: 2, report: { lists: {} }, graph })], 'x.json'));
+  assert.equal(loaded.archive.report, undefined);
+  const item = loaded.graph.courses[0].topics[0].materials[0];
+  assert.deepEqual([item.type, item.choices, item.submissions, item.attachments[0].filename], ['3', [], [], '7']);
+  const again = await exportZip(loaded.archive, new Map([['etc/evil.txt', { blob: new Blob(['x']) }]]));
+  assert.ok((await readZip(again)).entries.every((e) => !e.name.includes('..')));
+});
+
+test('the copy for sharing keeps the class material and nothing personal', async () => {
+  const shared = await exportShareZip({ ...first.archive, meta: { ...first.archive.meta, account: 'someone' } }, blobs(first.files));
+  for (const { name, blob } of (await readZip(shared)).entries) {
+    assert.ok(!name.includes('My submission'), name);
+    if (/\.(json|txt|sha256)$/.test(name) && !name.startsWith('files/')) {
+      const text = await (await blob()).text();
+      for (const secret of PRIVATE) assert.ok(!text.includes(secret), `${secret} in ${name}`);
+    }
+  }
+  const loaded = await importFile(new File([shared], 's.zip'));
+  assert.equal(loaded.integrity.complete, true);
+  assert.ok(loaded.files.size > 70);
 });

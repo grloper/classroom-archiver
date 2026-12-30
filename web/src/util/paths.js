@@ -16,7 +16,7 @@ const WINDOWS_RESERVED = new Set([
 // Characters no file system should see: control codes, the Windows-forbidden
 // set, and the invisible direction marks that can disguise an extension.
 const FORBIDDEN = /[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g;
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const LONE_SURROGATE = /\p{Surrogate}/gu; // With the u flag, whole pairs do not match.
 
 /** Cut to `max` UTF-16 units without splitting an emoji or leaving a dangling joiner. */
 function cut(text, max) {

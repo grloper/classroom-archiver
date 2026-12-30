@@ -33,7 +33,10 @@ export function openAttachment(loaded, att) {
 
   let body;
   if (kind === 'image') {
-    body = el('img', { src: url, alt: att.filename });
+    body = el('img', { alt: att.filename });
+    // A drawing can hold scripts. Inside a data: address it can never act as part of this site.
+    if (isSvg(att)) loaded.fileBlob(att.local_path).text().then((svg) => { body.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.toWellFormed?.() ?? svg)}`; });
+    else body.src = url;
   } else if (kind === 'video') {
     body = el('video', { src: url, controls: true });
   } else if (kind === 'audio') {
@@ -62,9 +65,10 @@ export function openAttachment(loaded, att) {
 function viewType(kind, att) {
   if (kind === 'pdf') return 'application/pdf';
   if (kind === 'text') return 'text/plain;charset=utf-8';
-  if (kind === 'image' && /\.svg$/i.test(att.filename || '')) return 'image/svg+xml';
   return /html|xml|script/i.test(att.mime_type || '') ? 'application/octet-stream' : att.mime_type || '';
 }
+
+const isSvg = (att) => /svg/i.test(att.mime_type || '') || /\.svg$/i.test(att.filename || '');
 
 const saveName = (att) => att.filename.replace(/^\[My Submission\]\s*/, '');
 

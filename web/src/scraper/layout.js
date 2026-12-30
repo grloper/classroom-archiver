@@ -5,8 +5,8 @@
  * order. File names therefore depend only on what is in the classroom, never
  * on which download happened to finish first.
  *
- * Limits keep the whole path under 190 characters, so the .zip can be unpacked
- * in a normal Windows folder (260-character limit). Full names stay in the
+ * Limits keep the whole path near 200 characters at most, so the .zip can be
+ * unpacked in a normal Windows folder (260-character limit). Full names stay in the
  * manifest.
  */
 import { safeFilename, safeSegment, joinPath, uniquePath, pathKey } from '../util/paths.js';
@@ -24,35 +24,37 @@ function uniqueDir(parent, name, limit, used) {
 /** Fills local_path / downloaded_files on each attachment and returns Map(path → { blob, mimeType }). */
 export function layOutFiles(entities, results) {
   const files = new Map();
-  const usedDirs = new Set();
-  const usedFiles = new Set();
+  const used = new Set(); // Files and folders together: one name can only be one of them.
   const courseDirs = new Map();
   const topicDirs = new Map();
-  const topics = new Map(entities.topics.map((t) => [t.id, t]));
+  const topics = new Map(entities.topics.map((t) => [`${t.course_id}/${t.id}`, t]));
   const folders = new Map(); // folder attachment id → directory
 
-  for (const course of entities.courses) {
-    courseDirs.set(course.id, uniqueDir('courses', course.name || course.id, LIMIT.course, usedDirs));
+  // By id, because Google may return classes with one name in another order next time.
+  for (const course of [...entities.courses].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1))) {
+    courseDirs.set(course.id, uniqueDir('courses', course.name || course.id, LIMIT.course, used));
   }
   for (const material of entities.materials) {
     const parent = courseDirs.get(material.course_id);
     const topicKey = `${material.course_id}/${material.topic_id || ''}`;
     if (!topicDirs.has(topicKey)) {
-      topicDirs.set(topicKey, uniqueDir(parent, topics.get(material.topic_id)?.title || 'Uncategorized', LIMIT.topic, usedDirs));
+      topicDirs.set(topicKey, uniqueDir(parent, topics.get(topicKey)?.title || 'Uncategorized', LIMIT.topic, used));
     }
-    const itemDir = uniqueDir(topicDirs.get(topicKey), material.title || material.id, LIMIT.item, usedDirs);
+    const itemDir = uniqueDir(topicDirs.get(topicKey), material.title || material.id, LIMIT.item, used);
+    const mineDir = joinPath(itemDir, 'My submission');
+    used.add(pathKey(mineDir));
 
     for (const attachment of material.attachments) {
       const result = results.get(attachment.id);
       if (!result) continue;
-      const dir = folders.get(attachment.parent_id) || (attachment.is_submission ? joinPath(itemDir, 'My submission') : itemDir);
-      if (result.state === 'folder') {
+      const dir = folders.get(attachment.parent_id) || (attachment.is_submission ? mineDir : itemDir);
+      if (result.children) {
         // Nested folders stay side by side, which keeps deep trees within the path limit.
         const label = [attachment.folder_path, result.name || attachment.title].filter(Boolean).join(' - ');
-        folders.set(attachment.id, uniqueDir(itemDir, label, LIMIT.folder, usedDirs));
+        folders.set(attachment.id, uniqueDir(itemDir, label, LIMIT.folder, used));
       }
       const saved = result.files.map((file) => {
-        const path = uniquePath(joinPath(dir, safeFilename(file.name, 'file', LIMIT.file)), usedFiles);
+        const path = uniquePath(joinPath(dir, safeFilename(file.name, 'file', LIMIT.file)), used);
         files.set(path, { blob: file.blob, mimeType: file.mimeType });
         return {
           label: file.label, filename: file.name, mime_type: file.mimeType, local_path: path,

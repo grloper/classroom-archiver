@@ -112,7 +112,7 @@ const failure = (err, extra = {}) => ({ state: 'failed', files: [], ...explain(e
 /**
  * `known` is an earlier copy of the same file (from this run or from an archive
  * the person continues). It is reused when Google shows the file is unchanged,
- * and kept when Google no longer lets us have it.
+ * and kept, openly marked as older, when the current version cannot be had.
  */
 export async function fetchDriveItem(session, { fileId, resourceKey, known }, { signal } = {}) {
   let meta;
@@ -126,7 +126,11 @@ export async function fetchDriveItem(session, { fileId, resourceKey, known }, { 
     }
   } catch (err) {
     if (isAbort(err, signal)) throw err;
-    return known ? { ...known, state: 'saved', note: 'Kept from the earlier archive. Google no longer gives access to it.' } : failure(err);
+    const why = explain(err);
+    if (known?.state === 'saved' && ['no_access', 'not_allowed'].includes(why.code)) {
+      return { ...known, note: 'Kept from the earlier archive. Google no longer gives access to it.' };
+    }
+    return orOlder(failure(err), known);
   }
   const about = {
     resolved_id: meta.id || fileId,
@@ -138,24 +142,34 @@ export async function fetchDriveItem(session, { fileId, resourceKey, known }, { 
 
   if (known?.state === 'saved' && known.modified_at && known.modified_at === about.modified_at) return { ...known, ...about };
   try {
-    if (meta.mimeType === `${GOOGLE}folder`) {
-      return { state: 'folder', files: [], ...about, children: await listFolder(session, meta, resourceKey, signal) };
-    }
+    if (meta.mimeType === `${GOOGLE}folder`) return { ...(await listFolder(session, meta, resourceKey, signal)), ...about };
     if (NOTHING_TO_DOWNLOAD[meta.mimeType]) return settled('link_only', NOTHING_TO_DOWNLOAD[meta.mimeType], about);
-    if (meta.capabilities?.canDownload === false) return settled('failed', 'download_off', about);
-    if (meta.mimeType === `${GOOGLE}vid`) return { ...(await fetchVid(session, meta, signal)), ...about };
-    if (EXPORT_TARGETS[meta.mimeType]) return { ...(await exportAll(session, meta, resourceKey, signal)), ...about };
+    if (meta.capabilities?.canDownload === false) return orOlder(settled('failed', 'download_off', about), known);
+    if (meta.mimeType === `${GOOGLE}vid`) return { ...(await fetchVid(session, meta, resourceKey, signal)), ...about };
+    if (EXPORT_TARGETS[meta.mimeType]) return orOlder({ ...(await exportAll(session, meta, resourceKey, signal)), ...about }, known);
     if (isWorkspaceFile(meta.mimeType)) return settled('link_only', 'not_exportable', about);
     return { state: 'saved', files: [await downloadOriginal(session, meta, resourceKey, signal)], ...about };
   } catch (err) {
     if (isAbort(err, signal)) throw err;
-    return failure(err, about);
+    return orOlder(failure(err, about), known);
   }
 }
 
+/** Nothing new could be saved: the copy we already have is better than none, but it may be out of date. */
+function orOlder(result, known) {
+  if (result.state !== 'failed' || !known?.files.length) return result;
+  return {
+    ...result, files: known.files, state: 'partial', modified_at: known.modified_at,
+    reason: `The copy from the earlier archive is kept and may be out of date. The current one was not saved: ${result.reason}`
+  };
+}
+
+/** A folder's files. If only some could be listed, those are still used and the rest is reported. */
 async function listFolder(session, folder, resourceKey, signal) {
-  const children = [];
+  const children = new Map();
+  const seen = new Set();
   let pageToken;
+  let why = null;
   do {
     const url = new URL(`${DRIVE}/files`);
     url.searchParams.set('q', `'${folder.id.replace(/['\\]/g, '\\$&')}' in parents and trashed = false`);
@@ -164,15 +178,25 @@ async function listFolder(session, folder, resourceKey, signal) {
     url.searchParams.set('supportsAllDrives', 'true');
     url.searchParams.set('includeItemsFromAllDrives', 'true');
     if (pageToken) url.searchParams.set('pageToken', pageToken);
-    const page = await googleFetch(session, url.toString(), {
-      signal,
-      headers: keyHeader(folder.id, folder.resourceKey || resourceKey)
-    });
-    children.push(...(page.files || []));
-    pageToken = page.nextPageToken;
+    try {
+      const page = await googleFetch(session, url.toString(), {
+        signal,
+        headers: keyHeader(folder.id, folder.resourceKey || resourceKey)
+      });
+      for (const file of page.files || []) children.set(file.id, file);
+      seen.add(pageToken);
+      pageToken = page.nextPageToken;
+      if (pageToken && seen.has(pageToken)) throw new Error('Google kept returning the same page.');
+    } catch (err) {
+      if (isAbort(err, signal) || !children.size) throw err;
+      why = explain(err);
+      break;
+    }
   } while (pageToken);
   const by = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
-  return children.sort((x, y) => by(x.name, y.name) || by(x.id, y.id));
+  const list = [...children.values()].sort((x, y) => by(x.name, y.name) || by(x.id, y.id));
+  if (!why) return { state: 'folder', files: [], children: list };
+  return { state: 'partial', files: [], children: list, ...why, reason: `Only ${list.length} files of this folder could be listed. ${why.reason}` };
 }
 
 async function asFile(blob, target, name) {
@@ -180,13 +204,21 @@ async function asFile(blob, target, name) {
   return { label: target.label, name, mimeType: target.mimeType, blob, bytes: size, sha256, crc32 };
 }
 
+const SPELLINGS = { pdf: ['pdf'], png: ['png'], jpg: ['jpg', 'jpeg', 'jpe', 'jfif'], mp4: ['mp4', 'm4v'] };
+
+/** "Unit 1.5" is a PDF without an extension, not a file of type ".5". */
+export function withExtension(name, mimeType) {
+  const has = extname(name).slice(1).toLowerCase();
+  const needs = guessExtFromMime(mimeType);
+  if (!needs || (has && !/^\d+$/.test(has) && (SPELLINGS[needs] || [has]).includes(has))) return name;
+  return `${name}.${needs}`;
+}
+
 /** Bytes as uploaded. Google publishes their checksum, so a damaged download is caught and repeated. */
 async function downloadOriginal(session, meta, resourceKey, signal) {
   const url = fileUrl(meta.id, '', { alt: 'media', supportsAllDrives: 'true' });
   const headers = keyHeader(meta.id, meta.resourceKey || resourceKey);
-  let ext = extname(meta.name || '');
-  if (!ext) ext = guessExtFromMime(meta.mimeType) ? `.${guessExtFromMime(meta.mimeType)}` : '';
-  const name = extname(meta.name || '') ? meta.name : `${meta.name || meta.id}${ext}`;
+  const name = withExtension(meta.name || meta.id, meta.mimeType);
   const target = { label: 'original', mimeType: meta.mimeType || 'application/octet-stream' };
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -210,14 +242,14 @@ async function exportOne(session, meta, target, resourceKey, signal) {
   let blob;
   try {
     blob = await googleFetch(session, fileUrl(meta.id, '/export', { mimeType: target.mimeType }), {
-      responseType: 'blob', signal, headers
+      responseType: 'blob', signal, headers, resume: false // Google makes each export anew.
     });
   } catch (err) {
     // Over 10 MB. Google's own export links have no such limit, but a browser
     // is not always allowed to read them, so this is one quick try.
     const link = meta.exportLinks?.[target.mimeType];
     if (err.reason !== 'exportSizeLimitExceeded' || !link) throw err;
-    blob = await googleFetch(session, link, { responseType: 'blob', signal, headers, retries: 0 }).catch((second) => {
+    blob = await googleFetch(session, link, { responseType: 'blob', signal, headers, retries: 0, resume: false }).catch((second) => {
       throw isAbort(second, signal) ? second : err;
     });
   }
@@ -251,9 +283,10 @@ async function exportAll(session, meta, resourceKey, signal) {
 }
 
 /** Google Vids can only be fetched through Drive's long-running download. */
-async function fetchVid(session, meta, signal) {
+async function fetchVid(session, meta, resourceKey, signal) {
+  const headers = keyHeader(meta.id, meta.resourceKey || resourceKey);
   const target = { label: 'mp4', extension: '.mp4', mimeType: 'video/mp4' };
-  let op = await googleFetch(session, fileUrl(meta.id, '/download', { mimeType: target.mimeType }), { method: 'POST', signal });
+  let op = await googleFetch(session, fileUrl(meta.id, '/download', { mimeType: target.mimeType }), { method: 'POST', signal, headers });
   for (let i = 0; !op.done && i < 60; i += 1) {
     await (session.sleep || sleep)(5000, signal);
     op = await googleFetch(session, `${DRIVE}/operations/${encodeURIComponent(op.name)}`, { signal });

@@ -15,10 +15,10 @@
  */
 import {
   listCourses, listTeachers, listTopics, listCourseWork, listCourseWorkMaterials,
-  listAnnouncements, listMySubmissions, getMe, readList
+  listAnnouncements, listMySubmissions, listRubrics, getMe, readList
 } from './classroomApi.js';
-import { fetchDriveItem, guessExtFromMime } from './driveApi.js';
-import { isAbort, abortError, sleep, stallWatch } from './googleFetch.js';
+import { fetchDriveItem, withExtension } from './driveApi.js';
+import { isAbort, abortError, sleep, stallWatch, readBlob } from './googleFetch.js';
 import { REASONS } from './reasons.js';
 import { layOutFiles } from './layout.js';
 import {
@@ -62,10 +62,9 @@ export async function scrapeClassroom({
     const wanted = new Set(courseFilterIds);
     courses = courses.filter((c) => wanted.has(c.id));
     const found = new Set(courses.map((c) => c.id));
-    if (!courses.length) warn('Selected courses not found in your account - nothing will be archived.');
     for (const id of wanted) {
-      if (!found.has(id) && courses.length) {
-        lists.push({ list: 'Course', course: id, course_id: id, state: 'failed', count: 0, ...REASONS.no_access });
+      if (!found.has(id)) {
+        lists.push({ list: 'Class', course: id, course_id: id, state: 'failed', count: 0, ...REASONS.no_course });
         warn(`Course ${id} was not found in your account.`);
       }
     }
@@ -73,10 +72,17 @@ export async function scrapeClassroom({
 
   const entities = { courses: [], topics: [], materials: [], attachments: [] };
   const google = { courses: courses.length, topics: 0, items: 0, attachments: 0 };
-  // Needed only to tell a teacher from a student; everything works without it.
-  const me = courses.length
-    ? (await readList(async () => [await getMe(session, { signal })], signal)).items[0]?.id || null
-    : null;
+  // Tells a teacher from a student: a teacher also has drafts.
+  let me = session.userId || null;
+  if (!me && courses.length) {
+    const { items, received, ...record } = await readList(async () => [await getMe(session, { signal })], signal);
+    void received;
+    me = items[0]?.id || null;
+    if (!me) {
+      lists.push({ list: 'Your role, and so any drafts you wrote as a teacher,', course: 'All courses', course_id: null, ...record });
+      warn(`Google did not say who you are, so drafts of classes you teach may be missing. ${record.reason}`);
+    }
+  }
 
   for (let i = 0; i < courses.length; i += 1) {
     const course = courses[i];
@@ -99,23 +105,26 @@ export async function scrapeClassroom({
 }
 
 async function readCourse({ session, course, me, signal, cache, entities, google, lists, warn }) {
+  let teaching = false;
   const read = async (list, fn) => {
-    const key = `${course.id}/${list}`;
+    const key = `${course.id}/${list}/${teaching ? 'teacher' : 'student'}`;
     let outcome = cache.lists.get(key);
     if (!outcome) {
       outcome = await readList(fn, signal);
-      if (outcome.state === 'complete') cache.lists.set(key, outcome);
+      // Google may keep rubrics to teachers. That is its answer, not a failure of ours.
+      if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
+      if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
       else warn(`${list} in “${course.name || course.id}”: ${outcome.state === 'failed' ? 'could not be read' : `only ${outcome.count} could be read`}. ${outcome.reason}`);
     }
     const { items, received, ...record } = outcome;
     if (list === 'Topics') google.topics += received;
     if (['Assignments and questions', 'Materials', 'Announcements'].includes(list)) google.items += received;
     lists.push({ list, course: course.name || course.id, course_id: course.id, ...record });
-    return items;
+    return Object.assign([...items], { state: record.state });
   };
 
   const teachers = await read('Teachers', () => listTeachers(session, course.id, { signal }));
-  const teaching = Boolean(me) && (course.ownerId === me || teachers.some((t) => t.userId === me));
+  teaching = Boolean(me) && (course.ownerId === me || teachers.some((t) => t.userId === me));
   const topics = await read('Topics', () => listTopics(session, course.id, { signal }));
   const work = await read('Assignments and questions', () => listCourseWork(session, course.id, { signal, teaching }));
   const materials = await read('Materials', () => listCourseWorkMaterials(session, course.id, { signal, teaching }));
@@ -130,21 +139,29 @@ async function readCourse({ session, course, me, signal, cache, entities, google
     submissions = await read('Submissions', () => listMySubmissions(session, course.id, { signal }));
   }
 
+  const graded = work.filter((item) => !item.workType || item.workType === 'ASSIGNMENT').map((item) => item.id);
+  const rubrics = new Map();
+  if (graded.length) {
+    const found = await read('Rubrics', () => listRubrics(session, course.id, graded, { signal }));
+    for (const { courseWorkId, rubric } of found) rubrics.set(courseWorkId, rubric);
+  }
+
   entities.courses.push(normalizeCourse(course, teachers));
   topics.forEach((topic, idx) => entities.topics.push(normalizeTopic(course.id, topic, idx)));
 
   const mine = new Map();
   for (const sub of submissions) mine.set(sub.courseWorkId, [...(mine.get(sub.courseWorkId) || []), sub]);
   const items = [
-    ...work.map((item) => normalizeCourseWork(course.id, item, mine.get(item.id))),
+    ...work.map((item) => normalizeCourseWork(course.id, item, mine.get(item.id), rubrics.get(item.id))),
     ...materials.map((item) => normalizeCourseWorkMaterial(course.id, item)),
     ...announcements.map((item) => normalizeAnnouncement(course.id, item))
   ];
   // Work handed in for an assignment that is gone, or that could not be read.
   const known = new Set(work.map((item) => item.id));
+  const orphanTitle = work.state === 'complete' ? 'My work on an assignment that is no longer available' : 'My work on an assignment that could not be read';
   for (const [id, subs] of mine) {
     if (known.has(id)) continue;
-    const orphan = normalizeCourseWork(course.id, { id, title: 'My work on an assignment that is no longer available' }, subs);
+    const orphan = normalizeCourseWork(course.id, { id, title: orphanTitle }, subs);
     items.push({ ...orphan, synthetic: true, raw: null });
   }
 
@@ -161,8 +178,10 @@ async function readCourse({ session, course, me, signal, cache, entities, google
     position += 1;
   }
 
-  entities.materials.push(...items);
-  for (const item of items) entities.attachments.push(...item.attachments);
+  for (const item of items) {
+    entities.materials.push(item);
+    for (const attachment of item.attachments) entities.attachments.push(attachment);
+  }
 
   for (const raw of [...work, ...materials, ...announcements]) google.attachments += raw.materials?.length || 0;
   for (const sub of submissions) google.attachments += sub.assignmentSubmission?.attachments?.length || 0;
@@ -203,7 +222,7 @@ async function fetchAttachments({ session, entities, results, includeDrive, cach
       const promise = fetchOne(session, attachment, cache.known.get(attachment.file_id), signal);
       cache.items.set(key, promise);
       // Forget it if another try could end differently.
-      promise.then((r) => { if (r.state === 'failed' || r.retryable) cache.retry?.add(key); }, () => cache.items.delete(key));
+      promise.then((r) => { if (['failed', 'partial'].includes(r.state) || r.retryable) cache.retry?.add(key); }, () => cache.items.delete(key));
     }
     return cache.items.get(key);
   };
@@ -219,7 +238,7 @@ async function fetchAttachments({ session, entities, results, includeDrive, cach
         if (signal?.aborted) throw abortError();
         const result = await one(attachment);
         results.set(attachment.id, result);
-        if (result.state === 'folder') {
+        if (result.children) {
           const children = expandFolder(attachment, result, itemsById.get(attachment.material_id), entities);
           queue.push(...children);
           total += children.length;
@@ -233,7 +252,7 @@ async function fetchAttachments({ session, entities, results, includeDrive, cach
       } finally {
         active -= 1;
         done += 1;
-        onProgress({ phase: 'download', message: `Saved ${done - failed} of ${total}`, current: done, total });
+        onProgress({ phase: 'download', message: `Went through ${done} of ${total}${failed ? `, ${failed} not saved` : ''}`, current: done, total });
       }
     }
   };
@@ -285,33 +304,64 @@ async function fetchOne(session, attachment, known, signal) {
     return fetchDriveItem(session, { fileId: attachment.file_id, resourceKey: attachment.resource_key, known }, { signal });
   }
   const url = attachment.source_url;
-  const direct = attachment.provider === 'link' ? await tryDirectFile(url, attachment, signal) : null;
-  if (direct) return { state: 'saved', files: [direct] };
+  if (attachment.provider === 'link') {
+    const direct = await tryDirectFile(url, attachment, signal);
+    if (direct.file) return { state: 'saved', files: [direct.file] };
+    if (direct.code) return { state: 'partial', files: [await shortcut(url, attachment.title || 'link')], ...REASONS[direct.code] };
+  }
   const why = REASONS[LINK_REASONS[attachment.provider] || 'unknown_kind'];
   if (!url) return { state: 'failed', files: [], ...why };
   return { state: 'link_only', files: [await shortcut(url, attachment.title || attachment.provider)], ...why };
 }
 
-/** Links that point straight at a file (not a web page) are saved when the site allows it. */
-async function tryDirectFile(url, attachment, signal) {
-  if (!/^https?:\/\//i.test(url || '')) return null;
-  const watch = stallWatch(signal, 30_000);
+const FILE_LINK = /\.(pdf|docx?|pptx?|xlsx?|odt|ods|odp|rtf|csv|txt|epub|zip|rar|7z|png|jpe?g|gif|webp|svg|mp3|m4a|wav|mp4|mov|webm)$/i;
+
+/** The last part of an address, readable, or '' for one that is not written properly. */
+function nameFromUrl(url) {
   try {
-    const res = await fetch(url, { signal: watch.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
-    const mimeType = (res.headers.get('content-type') || '').split(';')[0].trim();
-    // A page, a login screen or an error is not the file the teacher linked to.
-    if (!res.ok || !mimeType || /html/i.test(mimeType)) { await res.body?.cancel(); return null; }
-    const blob = await res.blob();
-    const { size, sha256, crc32 } = await fingerprint(blob);
-    const ext = guessExtFromMime(mimeType);
-    const title = attachment.title || decodeURIComponent(new URL(url).pathname.split('/').pop()) || 'file';
-    const name = ext && !title.toLowerCase().endsWith(`.${ext}`) ? `${title}.${ext}` : title;
-    return { label: 'original', name, mimeType, blob, bytes: size, sha256, crc32 };
-  } catch (err) {
-    if (isAbort(err, signal)) throw abortError();
-    return null; // Most sites do not let another page read them; the address is kept instead.
-  } finally {
-    watch.done();
+    return decodeURIComponent(new URL(url).pathname.split('/').pop());
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Links that point straight at a file (not a web page) are saved when the site
+ * allows it. Returns { file }, or { code } when a file is there but could not
+ * be read, or {} when it is an ordinary page.
+ */
+async function tryDirectFile(url, attachment, signal) {
+  if (!/^https?:\/\//i.test(url || '')) return {};
+  const isFile = FILE_LINK.test(nameFromUrl(url));
+  for (let attempt = 0; ; attempt += 1) {
+    const watch = stallWatch(signal, 30_000);
+    let started = false;
+    let busy = false;
+    try {
+      const res = await fetch(url, { signal: watch.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+      const mimeType = (res.headers.get('content-type') || '').split(';')[0].trim();
+      busy = res.status === 429 || res.status >= 500;
+      if (res.ok && mimeType && !/html/i.test(mimeType)) {
+        started = true;
+        const blob = await readBlob(res, { parts: [], size: 0 }, watch);
+        const { size, sha256, crc32 } = await fingerprint(blob);
+        const name = withExtension(attachment.title || nameFromUrl(url) || 'file', mimeType);
+        return { file: { label: 'original', name, mimeType, blob, bytes: size, sha256, crc32 } };
+      }
+      // A page, a login screen or an error is not the file the teacher linked to.
+      await res.body?.cancel();
+    } catch (err) {
+      if (isAbort(err, signal)) throw abortError();
+      busy = started || watch.stalled; // Otherwise the site does not let another page read it.
+    } finally {
+      watch.done();
+    }
+    if (busy && attempt < 2) {
+      await sleep(1000 * 2 ** attempt, signal);
+      continue;
+    }
+    if (!isFile && !started) return {};
+    return { code: busy ? 'linked_file_busy' : 'linked_file' };
   }
 }
 
@@ -329,7 +379,7 @@ export async function cacheFromArchive(loaded) {
     for (const topic of course.topics) {
       for (const item of topic.materials) {
         for (const a of item.attachments) {
-          if (a.provider !== 'drive' || !a.file_id || a.status !== 'complete' || !a.modified_at) continue;
+          if (a.provider !== 'drive' || !a.file_id || !['complete', 'partial'].includes(a.status) || !a.modified_at) continue;
           const files = [];
           for (const f of a.downloaded_files) {
             const blob = loaded.fileBlob(f.local_path);
@@ -339,7 +389,8 @@ export async function cacheFromArchive(loaded) {
             files.push({ label: f.label, name: f.filename, mimeType: f.mime_type, blob, bytes: sum.size, sha256: sum.sha256, crc32: sum.crc32 });
           }
           if (files.length && files.length === a.downloaded_files.length) {
-            cache.known.set(a.file_id, { state: 'saved', files, name: a.title, google_type: a.google_type, modified_at: a.modified_at, link: a.source_url });
+            const state = a.status === 'complete' ? 'saved' : 'partial';
+            cache.known.set(a.file_id, { state, files, name: a.title, google_type: a.google_type, modified_at: a.modified_at, link: a.source_url });
           }
         }
       }

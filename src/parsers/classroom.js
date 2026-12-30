@@ -176,6 +176,13 @@ export function extractAttachments(materials = [], materialId) {
     } else attachments.push(normalizeOtherAttachment(materialId, material));
   }
 
+  // The same thing attached twice to one item is two attachments.
+  const seen = new Set();
+  for (const attachment of attachments) {
+    const base = attachment.id;
+    for (let n = 2; seen.has(attachment.id); n += 1) attachment.id = `${base}#${n}`;
+    seen.add(attachment.id);
+  }
   return attachments;
 }
 

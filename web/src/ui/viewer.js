@@ -285,6 +285,7 @@ export function renderViewer(loaded) {
     ];
     if (mat.description) body.push(el('div', { class: 'material-desc', dir: 'auto' }, mat.description));
     if (mat.choices?.length) body.push(el('ul', { class: 'material-choices', dir: 'auto' }, mat.choices.map((c) => el('li', {}, c))));
+    if (Array.isArray(mat.rubric?.criteria)) body.push(renderRubric(mat.rubric));
     for (const sub of mat.submissions || []) body.push(renderSubmission(sub, mat));
     const attList = mat.attachments || [];
     if (attList.length) {
@@ -367,6 +368,17 @@ export function renderViewer(loaded) {
     el('div', { class: 'main-inner' }, [toolbar, content])
   ]);
   return el('div', { class: 'viewer' }, [sidebar, main]);
+}
+
+function renderRubric({ criteria }) {
+  const words = (...parts) => parts.filter((p) => p != null && p !== '').join(': ');
+  return el('details', { class: 'submission' }, [
+    el('summary', { class: 'small' }, `Rubric · ${criteria.length} criteria`),
+    el('ul', { class: 'material-choices', dir: 'auto' }, criteria.map((c) => el('li', {}, [
+      words(c?.title, c?.description),
+      el('ul', {}, (Array.isArray(c?.levels) ? c.levels : []).map((l) => el('li', {}, words(l?.points != null ? `${l.points} points` : '', l?.title, l?.description))))
+    ])))
+  ]);
 }
 
 const SUBMISSION_STATES = {

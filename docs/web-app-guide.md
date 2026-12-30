@@ -86,7 +86,9 @@ archive keeps the file’s name, its place and its link, and the report says why
 
 After the owner has fixed it, press **Try the failed again**. On another day,
 press **Continue from it** beside “Have an earlier .zip of these classes?” and
-choose the archive you saved: what is already in it is not downloaded again.
+choose the archive you saved: what is already in it is not downloaded again. If Google no longer gives you a file, the
+earlier copy is kept. Keep the earlier `.zip` too: it is the only place for items
+that were deleted from the class since.
 
 ### What Google does not give to any app
 
@@ -95,6 +97,7 @@ choose the archive you saved: what is already in it is not downloaded again.
   oldest.
 - Answers given inside Google Forms.
 - Items the teacher deleted.
+- Rubrics, if Google does not show them to your account. The report says so.
 
 ---
 
@@ -105,9 +108,13 @@ From the viewer, click **Share** (top-right):
 - **Share link** — for small archives, the app makes a link that contains the
   whole structure. Anyone who opens it sees your courses/assignments (metadata
   and original links only — your downloaded files are *not* embedded in a link).
-- **Share the files too** — click **Export → Download .zip**, upload the `.zip`
-  anywhere public (GitHub, Drive, Dropbox…), and share a link like:
+- **Share the files too** — click **Export → Download a copy for sharing**, upload
+  that file anywhere public (GitHub, Drive, Dropbox…), and share a link like:
   `…/#/view?src=<link-to-your-zip>`. The viewer loads it directly.
+
+Both leave out your grades, your answers, the files you handed in, your drafts and
+your account. The full `.zip` holds all of them: it is your backup, so do not
+upload it anywhere public.
 
 ---
 

@@ -63,7 +63,7 @@ export function buildReport(graph, { lists = [], google = null } = {}) {
   const countsMatch = !google || Object.keys(inArchive).every((k) => google[k] === inArchive[k]);
   return {
     // Links and videos can only ever be links, so they do not make an archive incomplete.
-    complete: countsMatch && !badLists.length && !totals.failed && !totals.partial && !totals.not_asked,
+    complete: countsMatch && !badLists.length && !totals.failed && !totals.partial && !totals.not_asked && !totals.pending,
     counts_match: countsMatch,
     from_google: google,
     in_archive: inArchive,
@@ -83,11 +83,22 @@ export function retryableCount(graph, report) {
 
 const WORDS = { partial: 'PARTLY SAVED', failed: 'NOT SAVED', link_only: 'LINK ONLY', not_asked: 'NOT DOWNLOADED', pending: 'NOT DOWNLOADED' };
 
-/** REPORT.txt inside the .zip, readable without the app. */
-export function reportText(archive) {
+/**
+ * REPORT.txt inside the .zip, readable without the app. `lost` names files that
+ * the archive promises but this copy does not hold, or holds damaged.
+ */
+export function reportText(archive, lost = { missing: [], damaged: [] }) {
   const { graph, report } = archive;
   const { totals, problems } = summarize(graph);
   const lines = ['WHAT IS IN THIS ARCHIVE, AND WHAT IS NOT', '========================================', ''];
+  const gone = lost.missing.length + lost.damaged.length;
+  if (gone) {
+    lines.push(`THIS COPY IS NOT WHOLE: ${gone} OF THE FILES BELOW ARE MISSING OR DAMAGED IN IT.`, 'Use another copy of the archive if you have one.', '');
+    for (const [title, paths] of [['MISSING FROM THIS COPY', lost.missing], ['DAMAGED IN THIS COPY', lost.damaged]]) {
+      if (paths.length) lines.push(`${title} (${paths.length})`, '', ...paths.map((path) => `- ${path}`), '');
+    }
+    lines.push('WHAT THE ARCHIVE HELD WHEN IT WAS MADE', '');
+  }
   if (report?.from_google) {
     lines.push('                 Google returned   In this archive');
     for (const [key, label] of [['courses', 'Courses'], ['topics', 'Topics'], ['items', 'Items'], ['attachments', 'Attachments']]) {
@@ -105,6 +116,8 @@ export function reportText(archive) {
     for (const l of bad) lines.push(`- ${l.list} in “${l.course}”: ${l.state === 'failed' ? 'nothing was read' : `only ${l.count} were read`}. ${l.reason}`, `  ${l.help}`);
     lines.push('');
   }
+  const left = (report?.lists || []).filter((l) => l.state === 'not_asked');
+  if (left.length) lines.push('NOT PART OF THIS ARCHIVE', '', ...left.map((l) => `- ${l.list} in “${l.course}”: ${l.reason}`), '');
   for (const state of ['failed', 'partial', 'not_asked', 'pending', 'link_only']) {
     const group = problems.filter((p) => p.state === state);
     if (!group.length) continue;

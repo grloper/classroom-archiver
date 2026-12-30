@@ -179,6 +179,11 @@ const bio = {
   ]
 };
 
+export const rubric = {
+  courseId: '1', courseWorkId: 'w-all', id: 'r1',
+  criteria: [{ id: 'c1', title: 'דיוק', description: 'מונחים נכונים', levels: [{ id: 'l1', title: 'מלא', points: 10 }, { id: 'l2', title: 'חלקי', points: 5 }] }]
+};
+
 const simple = (cid, name, extra = {}, lists = {}) => ({
   course: { id: cid, name, ownerId: 'teacher-1', courseState: 'ACTIVE', ...extra },
   topic: [], courseWork: [], courseWorkMaterial: [], announcements: [], studentSubmissions: [], ...lists
@@ -237,6 +242,10 @@ function lists(w, url, { attempt, healed }) {
   const course = w.courses.find((c) => c.course.id === parts[1]);
   if (!course) return error(404, 'notFound');
   if (parts[2] === 'teachers') return json({ teachers: [{ userId: course.course.ownerId, profile: { id: course.course.ownerId, name: { fullName: 'מורה לדוגמה' } } }] });
+  if (parts[4] === 'rubrics') { // One class keeps them to its teachers.
+    if (course.course.id === '5') return error(403, 'PERMISSION_DENIED', 'The caller does not have permission');
+    return json(parts[3] === 'w-all' ? { rubrics: [rubric] } : {});
+  }
   const key = parts.length > 4 ? 'studentSubmissions' : { topics: 'topic', courseWorkMaterials: 'courseWorkMaterial' }[parts[2]] || parts[2];
   if (parts.length > 4 && parts[3] !== '-') { // The old one-request-per-assignment form.
     return json({ studentSubmissions: course.studentSubmissions.filter((s) => s.courseWorkId === parts[3]) });

@@ -22,15 +22,19 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
   const orphans = (graph.courses || []).flatMap((c) => c.topics || []).flatMap((t) => t.materials || []).filter((m) => m.synthetic).length;
   const badLists = (report?.lists || []).filter((l) => l.state === 'failed' || l.state === 'partial');
   const broken = integrity ? integrity.missing.length + integrity.damaged.length : 0;
-  if (!report && !broken && !integrity?.truncated) return null; // Older archives carry no report.
+  const spoiled = integrity?.truncated || integrity?.textOnly || integrity?.index.length;
+  if (!report && !broken && !spoiled) return null; // Older archives carry no report.
 
   const lost = totals.failed + totals.partial + badLists.length + broken;
-  const good = !lost && !integrity?.truncated && report?.counts_match !== false && !totals.not_asked;
+  const empty = report?.in_archive.courses === 0;
+  const good = !lost && !spoiled && !empty && report?.counts_match !== false && !totals.not_asked && !totals.pending;
   const headline = good
     ? 'Everything Google returned is in this archive'
+    : integrity?.textOnly
+      ? 'This copy holds the text and links, not the files'
     : lost
       ? `${plural(lost, 'thing needs', 'things need')} your attention`
-      : 'This archive is not complete';
+      : empty ? 'Google returned no classes for this account' : 'This archive is not complete';
 
   const numbers = report?.from_google
     ? `${plural(report.in_archive.items, 'item')} and ${plural(report.in_archive.attachments, 'attachment')}` +
@@ -46,6 +50,13 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
   ].filter(([n]) => n).map(([n, label]) => `${n} ${label}`).join(' · ');
 
   const sections = [];
+  if (integrity?.textOnly) sections.push(note(`${plural(integrity.expected, 'file')} belong to this archive and are not in a .json. Open the .zip of the same archive to see them.`));
+  if (integrity?.index.length) {
+    sections.push(group('The index of this .zip', 'danger', integrity.index.map((d) => ({
+      name: d.path, reason: `${d.reason[0].toUpperCase()}${d.reason.slice(1)}.`,
+      help: report ? 'The text shown here may differ from what was saved. Use another copy of the .zip if you have one.' : 'The spare index was used, so the original report and Google’s own answers are not in this copy. Use another copy of the .zip if you have one.'
+    })), true));
+  }
   if (integrity?.truncated) sections.push(note('This .zip was cut short, probably by an interrupted download or copy. Everything before the cut is here.'));
   if (integrity?.damaged.length) sections.push(group(`Damaged in this .zip (${integrity.damaged.length})`, 'danger', integrity.damaged.map((d) => ({ name: d.path, reason: d.reason, help: 'Use another copy of the .zip.' })), true));
   if (integrity?.missing.length) sections.push(group(`Missing from this .zip (${integrity.missing.length})`, 'danger', integrity.missing.map((d) => ({ name: d.path, reason: d.reason, help: 'Use another copy of the .zip.' })), true));
@@ -62,6 +73,9 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
       sections.push(group(`${label} (${list.length})`, tone, list.map((p) => ({ ...p, where: [p.course, p.topic, p.item].join(' › ') })), state === 'failed'));
     }
   }
+  const left = (report?.lists || []).filter((l) => l.state === 'not_asked');
+  if (left.length) sections.push(group(`Not part of this archive (${left.length})`, 'muted', left.map((l) => ({ name: `${l.list} in “${l.course}”`, reason: l.reason, help: l.help }))));
+  if (integrity?.extra.length) sections.push(group(`Files the index does not mention (${integrity.extra.length})`, 'muted', integrity.extra.map((d) => ({ name: d.path, reason: 'It is in the .zip and is kept when you export again.' }))));
   if (report?.google_limits?.length) {
     sections.push(el('details', { class: 'report-group' }, [
       el('summary', {}, 'What Google gives to no app'),
@@ -69,7 +83,7 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
     ]));
   }
 
-  return el('details', { class: `report ${good ? 'good' : 'warn'}`, open: open || (!good && lost > 0) }, [
+  return el('details', { class: `report ${good ? 'good' : 'warn'}`, open: open || (!good && Boolean(lost || spoiled || empty)) }, [
     el('summary', { class: 'report-head' }, [
       icon(good ? 'check' : 'info', { size: 20 }),
       el('div', {}, [

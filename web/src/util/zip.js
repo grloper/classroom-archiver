@@ -17,6 +17,7 @@ import { crc32 } from './checksum.js';
 
 const LOCAL = 0x04034b50;
 const CENTRAL = 0x02014b50;
+const DESCRIPTOR = 0x08074b50;
 const END = 0x06054b50;
 const END64 = 0x06064b50;
 const END64_LOCATOR = 0x07064b50;
@@ -146,8 +147,15 @@ export async function readZip(blob) {
 }
 
 async function readDirectory(blob) {
-  const tailStart = Math.max(0, blob.size - 22 - MAX16);
-  const tail = await read(blob, tailStart, blob.size);
+  // Some disks and tools pad a file with zeros; the end record is before them.
+  let end = blob.size;
+  let tailStart;
+  let tail;
+  do {
+    tailStart = Math.max(0, end - 22 - MAX16);
+    tail = await read(blob, tailStart, Math.min(blob.size, end + 22));
+    end = tailStart;
+  } while (tailStart > 0 && new Uint8Array(tail.buffer).every((b) => b === 0));
   let at = tail.byteLength - 22;
   while (at >= 0 && !(tail.getUint32(at, true) === END && tail.getUint16(at + 20, true) <= tail.byteLength - at - 22)) at -= 1;
   if (at < 0) return null;
@@ -209,29 +217,58 @@ async function salvage(blob) {
       csize: head.getUint32(18, true),
       size: head.getUint32(22, true)
     });
+    const start = at + 30 + nameLength + extraLength;
+    let crc = head.getUint32(14, true);
+    let next = start + fields.csize;
+    if (flags & 8 && !fields.csize) { // Written as a stream: the sizes come after the data.
+      const after = await findDescriptor(blob, start);
+      if (after) ({ crc, next } = Object.assign(fields, after));
+      else next = Object.assign(fields, { csize: blob.size - start + 1 }) && blob.size; // The cut is inside this file.
+    }
     entries.push({
       name: decodeName(new Uint8Array(rest.buffer, 0, nameLength)),
       flags,
       method: head.getUint16(8, true),
-      crc: head.getUint32(14, true),
       offset: at,
-      ...fields
+      csize: fields.csize,
+      size: fields.size,
+      crc
     });
-    if (flags & 8) break; // Sizes come after the data here, so nothing past it can be located.
-    at += 30 + nameLength + extraLength + fields.csize;
+    at = next;
   }
   return entries;
 }
 
+/** The record after streamed data. It names the length of the data, which tells it from look-alikes. */
+async function findDescriptor(blob, start) {
+  const STEP = 4 * 1024 * 1024;
+  for (let at = start; at < blob.size; at += STEP) {
+    const view = await read(blob, at, at + STEP + 24);
+    const bytes = new Uint8Array(view.buffer);
+    for (let i = bytes.indexOf(0x50); i >= 0 && i < STEP && i + 16 <= bytes.length; i = bytes.indexOf(0x50, i + 1)) {
+      if (view.getUint32(i, true) !== DESCRIPTOR) continue;
+      const length = at + i - start;
+      const crc = view.getUint32(i + 4, true);
+      if (view.getUint32(i + 8, true) === length) return { crc, csize: length, size: view.getUint32(i + 12, true), next: at + i + 16 };
+      if (i + 24 <= bytes.length && Number(view.getBigUint64(i + 8, true)) === length) {
+        return { crc, csize: length, size: Number(view.getBigUint64(i + 16, true)), next: at + i + 24 };
+      }
+    }
+  }
+  return null;
+}
+
+const mustRepack = (message) => Object.assign(new Error(message), { repack: true });
+
 async function extract(blob, entry) {
-  if (entry.flags & 1) throw new Error('it is password-protected');
+  if (entry.flags & 1) throw mustRepack('it is password-protected');
   const head = await read(blob, entry.offset, entry.offset + 30);
   if (head.byteLength < 30 || head.getUint32(0, true) !== LOCAL) throw new Error('its place in the .zip is damaged');
   const start = entry.offset + 30 + head.getUint16(26, true) + head.getUint16(28, true);
   if (start + entry.csize > blob.size) throw new Error('the .zip was cut off in the middle of it');
   const data = blob.slice(start, start + entry.csize);
   if (entry.method === 0) return data;
-  if (entry.method !== 8) throw new Error('it uses a compression method this app cannot open');
+  if (entry.method !== 8) throw mustRepack('it uses a compression method this app cannot open');
   return new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
 }
 

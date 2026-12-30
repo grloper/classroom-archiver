@@ -19,11 +19,20 @@ export function suggestFilename(archive, ext) {
   return `${title || 'classroom-archive'}-${date}.${ext}`;
 }
 
-/** Every file path the manifest promises, in classroom order. */
-export function promisedFiles(graph) {
+/**
+ * Every file path the manifest promises, in classroom order. `clashes` collects
+ * paths that older versions gave to two different files.
+ */
+export function promisedFiles(graph, clashes = new Set()) {
   const promised = new Map();
+  const differ = (x, y) => (x != null && y != null && x !== y);
   eachAttachment(graph, (a) => {
-    for (const f of a.downloaded_files || []) if (f.local_path) promised.set(f.local_path, f);
+    for (const f of a.downloaded_files || []) {
+      if (!f.local_path) continue;
+      const other = promised.get(f.local_path);
+      if (other && (differ(other.sha256, f.sha256) || differ(other.bytes, f.bytes))) clashes.add(f.local_path);
+      promised.set(f.local_path, f);
+    }
     if (a.local_path && !promised.has(a.local_path)) promised.set(a.local_path, { local_path: a.local_path });
   });
   return promised;
@@ -45,16 +54,7 @@ export async function exportZip(archive, files = new Map(), { onProgress = noop,
 
   const order = [...promised.keys()].filter((path) => files.has(path));
   for (const path of files.keys()) if (!promised.has(path)) order.push(path);
-  const text = (name, content) => ({ name, blob: new Blob([content]) });
-  const bare = { ...archive.graph, courses: archive.graph.courses.map(withoutRaw) };
-  const documents = [
-    text('manifest.json', JSON.stringify(archive, null, 2)),
-    // Also the bare graph under the Node engine's filename, for compatibility.
-    text('master_index.json', JSON.stringify(bare, null, 2)),
-    text('README.txt', readmeText(archive)),
-    text('REPORT.txt', `\ufeff${reportText(archive)}`)
-  ];
-  const entries = [...documents, ...order.map((path) => ({ name: `files/${path}`, path, blob: files.get(path).blob }))];
+  const entries = order.map((path) => ({ name: `files/${path}`, path, blob: files.get(path).blob }));
 
   const totalBytes = entries.reduce((sum, e) => sum + e.blob.size, 0) * 2 || 1;
   let seen = 0;
@@ -66,12 +66,27 @@ export async function exportZip(archive, files = new Map(), { onProgress = noop,
   for (const entry of entries) {
     Object.assign(entry, await fingerprint(entry.blob, { onBytes: step('Packaging') }));
     const expected = promised.get(entry.path)?.sha256;
+    // A damaged file keeps the checksum it should have, so every tool can tell.
+    entry.sum = expected || entry.sha256;
     if (expected && expected !== entry.sha256) damaged.push(entry.path);
   }
-  if (missing.length || damaged.length) onProblems({ missing, damaged });
-  const sums = text('CHECKSUMS.sha256', entries.map((e) => `${e.sha256}  ${e.name}\n`).join(''));
-  Object.assign(sums, await fingerprint(sums.blob));
-  const all = [...documents, sums, ...entries.slice(documents.length)];
+  const lost = { missing, damaged };
+  if (missing.length || damaged.length) onProblems(lost);
+
+  const text = async (name, content) => {
+    const blob = new Blob([content]);
+    return { name, blob, ...(await fingerprint(blob)) };
+  };
+  const bare = { ...archive.graph, courses: archive.graph.courses.map(withoutRaw) };
+  const documents = [
+    await text('manifest.json', JSON.stringify(archive, null, 2)),
+    // Also the bare graph under the Node engine's filename, for compatibility.
+    await text('master_index.json', JSON.stringify(bare, null, 2)),
+    await text('README.txt', readmeText(archive, entries.length)),
+    await text('REPORT.txt', `\ufeff${reportText(archive, lost)}`)
+  ];
+  const sums = await text('CHECKSUMS.sha256', [...documents, ...entries].map((e) => `${e.sum || e.sha256}  ${e.name}\n`).join(''));
+  const all = [...documents, sums, ...entries];
 
   const zip = writeZip(all, { date: new Date(archive.meta?.generatedAt || 0) });
   const back = await readZip(zip);
@@ -91,6 +106,13 @@ function withoutRaw({ raw, ...node }) {
   if (node.materials) node.materials = node.materials.map(withoutRaw);
   if (node.submissions) node.submissions = node.submissions.map(withoutRaw);
   return node;
+}
+
+/** A .zip to give to other people: the class material, without grades, own work, drafts or the account. */
+export function exportShareZip(archive, files, options) {
+  const shareable = makeShareable(archive, { keepFiles: true });
+  const promised = promisedFiles(shareable.graph);
+  return exportZip(shareable, new Map([...files].filter(([path]) => promised.has(path))), options);
 }
 
 /** Metadata-only JSON export (references, no binaries). */
@@ -115,14 +137,13 @@ export function triggerDownload(blob, filename) {
  * Returns { ok, url } or { ok:false, reason } when the archive is too large.
  */
 export async function buildInlineShareLink(archive, baseUrl = location.origin + location.pathname) {
-  const shareable = makeShareable(archive);
-  const encoded = await encodeSharePayload(shareable);
+  const encoded = await encodeSharePayload(archive);
   const approxBytes = encoded.length;
   if (approxBytes > config.maxInlineShareBytes) {
     return {
       ok: false,
       reason: `This archive is too large for a compressed inline link (${Math.round(approxBytes / 1024)} KB). ` +
-        `Download the .zip and host it on Drive, Dropbox, or GitHub, then share a “?src=” link to the file.`
+        `Download the copy for sharing (Export), host it on Drive, Dropbox, or GitHub, then share a “?src=” link to the file.`
     };
   }
   return { ok: true, url: `${stripHash(baseUrl)}#/view?data=${encoded}` };
@@ -138,7 +159,7 @@ function stripHash(url) {
   return i === -1 ? url : url.slice(0, i);
 }
 
-function readmeText(archive) {
+function readmeText(archive, held) {
   const c = archive?.meta?.counts || {};
   return [
     `${archive?.meta?.app || 'Classroom Archiver'} — exported archive`,
@@ -147,7 +168,7 @@ function readmeText(archive) {
     `Generated:  ${archive?.meta?.generatedAt || ''}`,
     `Courses:    ${c.courses ?? 0}`,
     `Items:      ${c.materials ?? 0}`,
-    `Files:      ${c.files ?? 0}`,
+    `Files:      ${held}`,
     ``,
     `HOW TO VIEW`,
     `-----------`,

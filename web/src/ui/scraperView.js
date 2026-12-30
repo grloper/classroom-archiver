@@ -93,6 +93,7 @@ export function renderScraper(handlers) {
   }
 
   async function doSignIn() {
+    if (running) return; // Another account halfway through would mix two people's classes.
     const cid = session.clientId || clientIdField.querySelector('input')?.value?.trim();
     if (!cid) {
       toast('Enter your Google OAuth Client ID first.', 'error');
@@ -102,13 +103,16 @@ export function renderScraper(handlers) {
     localStorage.setItem(CLIENT_ID_KEY, cid);
     signInBtn.disabled = true;
     mount(signInBtn, [icon('spinner', { size: 17, class: 'spin' }), 'Signing in…']);
+    const person = session.userId;
     try {
       await session.signIn();
       mount(signInBtn, [icon('check', { size: 17 }), 'Signed in']);
       signInBtn.classList.remove('primary');
       signInBtn.classList.add('success');
       mount(accountLine, session.account ? `Connected as ${session.account}` : 'Connected');
-      cache = createCache(); // Nothing read for one account may end up in another's archive.
+      // Nothing read for one account may end up in another's archive. The earlier
+      // .zip was chosen by hand and is matched file by file, so it stays.
+      if (!person || person !== session.userId) cache = { ...createCache(), known: cache.known };
       if (session.missingScopes.length) {
         signInBtn.disabled = false;
         mount(signInBtn, [icon('google', { size: 17 }), 'Sign in again']);
@@ -201,6 +205,8 @@ export function renderScraper(handlers) {
     stopper = new AbortController();
     handlers.onBusy?.(true);
     runBtn.disabled = true;
+    const signInWas = signInBtn.disabled;
+    signInBtn.disabled = true;
     mount(runBtn, [icon('spinner', { size: 17, class: 'spin' }), 'Archiving…']);
     logEl.style.display = 'block';
     progressWrap.style.display = 'block';
@@ -246,12 +252,14 @@ export function renderScraper(handlers) {
       for (const [path, entry] of result.files) fileMap.set(path, entry.blob);
       const loaded = new LoadedArchive(archive, fileMap);
       loaded.fresh = true;
+      handlers.onReady?.(loaded);
 
       const { in_archive: kept, files } = archive.report;
       log(`Done: ${kept.courses} courses, ${kept.items} items, ${kept.attachments} attachments, ${files} files.`, 'l-ok');
       mount(runBtn, [icon('refresh', { size: 17 }), 'Run again']);
 
-      const gaps = summarize(archive.graph).totals.failed + archive.report.lists.filter((l) => l.state === 'failed' || l.state === 'partial').length;
+      const { failed, partial } = summarize(archive.graph).totals;
+      const gaps = failed + partial + archive.report.lists.filter((l) => l.state === 'failed' || l.state === 'partial').length;
       mount(resultActions, [
         renderReport(archive, { open: true }),
         el('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '12px' } }, [
@@ -274,6 +282,9 @@ export function renderScraper(handlers) {
       if (!stopped) toast(err.message, 'error', 6000);
     } finally {
       running = false;
+      session.cancelRenewal?.();
+      signInBtn.disabled = signInWas && session.isSignedIn;
+      if (!session.isSignedIn) mount(signInBtn, [icon('google', { size: 17 }), 'Sign in again']);
       stopper = null;
       sayWait = null;
       stopBtn.style.display = 'none';
@@ -283,6 +294,7 @@ export function renderScraper(handlers) {
     }
   }
 
+  root.stop = () => stopper?.abort();
   return root;
 }
 

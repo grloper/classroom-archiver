@@ -95,14 +95,28 @@ function parseArchive(text, source) {
   return normalizeArchive(obj, { source });
 }
 
+const newIntegrity = (expected, more = {}) => ({
+  expected, ok: 0, missing: [], damaged: [], extra: [], unchecked: 0, truncated: false, textOnly: false, index: [], complete: false, ...more
+});
+
 function importJsonText(text, source) {
-  return new LoadedArchive(parseArchive(text, source), new Map());
+  const archive = parseArchive(text, source);
+  const expected = promisedFiles(archive.graph).size;
+  // A .json never holds files. It must not look like the whole archive.
+  return new LoadedArchive(archive, new Map(), expected ? newIntegrity(expected, { textOnly: true }) : null);
 }
 
 const depth = (name) => name.split('/').length;
 
+/** What CHECKSUMS.sha256 beside the index says: Map(name → sha256), or empty. */
+async function readSums(entries, root) {
+  const entry = entries.find((e) => e.name === `${root}CHECKSUMS.sha256`);
+  const text = entry ? await entry.blob().then((b) => b.text()).catch(() => '') : '';
+  return new Map(text.split('\n').map((line) => /^([0-9a-f]{64}) [ *](.+)$/.exec(line)).filter(Boolean).map((m) => [m[2], m[1]]));
+}
+
 /** The first readable index, preferring the full manifest and the one nearest the top. */
-async function readIndex(entries) {
+async function readIndex(entries, truncated) {
   const candidates = entries
     .filter((e) => /(^|\/)(manifest|master_index)\.json$/.test(e.name) && !e.name.startsWith('__MACOSX/'))
     .sort((a, b) => depth(a.name) - depth(b.name) || (a.name.endsWith('manifest.json') ? -1 : 1));
@@ -110,13 +124,21 @@ async function readIndex(entries) {
   for (const entry of candidates) {
     try {
       const blob = await entry.blob();
-      const { crc32 } = await fingerprint(blob);
+      const { crc32, sha256 } = await fingerprint(blob);
       if (crc32 !== entry.crc32) throw new Error('it does not match its checksum');
       const root = entry.name.slice(0, entry.name.lastIndexOf('/') + 1);
+      const name = entry.name.slice(root.length);
+      const sums = await readSums(entries, root);
+      if (sums.has(name) && sums.get(name) !== sha256) problems.push({ path: name, reason: 'it was changed after the archive was saved' });
+      if (name !== 'manifest.json' && sums.has('manifest.json') && !problems.length) problems.push({ path: 'manifest.json', reason: 'it is not in the .zip' });
       return { archive: parseArchive(await blob.text(), 'zip'), root, problems };
     } catch (err) {
-      problems.push({ path: entry.name, reason: err.message });
+      if (err.repack) throw new Error(`This .zip cannot be opened here: ${err.message}. Unpack it with another program and pack it again as an ordinary .zip.`);
+      problems.push({ path: entry.name, reason: err.message || 'it cannot be unpacked' });
     }
+  }
+  if (truncated && candidates.length < 2) {
+    throw new Error('This .zip was cut short before its index, probably by an interrupted download or copy. The list of classes is not in it. Use another copy.');
   }
   if (problems.length) throw new Error(`This archive’s index is damaged (${problems[0].path}: ${problems[0].reason}). Use another copy of the .zip.`);
   throw new Error('This .zip is missing manifest.json / master_index.json. Is it a Classroom Archiver export?');
@@ -125,7 +147,7 @@ async function readIndex(entries) {
 async function importZipBlob(blob, onProgress) {
   const zip = await readZip(blob);
   const entries = zip.entries.filter((e) => !e.dir);
-  const { archive, root, problems } = await readIndex(entries);
+  const { archive, root, problems } = await readIndex(entries, zip.truncated);
 
   // Unpacking and packing again can change how letters are encoded (macOS), so
   // names are compared in one normal form.
@@ -133,11 +155,12 @@ async function importZipBlob(blob, onProgress) {
   for (const entry of entries) {
     if (!entry.name.startsWith(root)) continue;
     const name = entry.name.slice(root.length).normalize('NFC');
-    if (!byName.has(name)) byName.set(name, entry);
+    byName.set(name, [...(byName.get(name) || []), entry]);
   }
-  const promised = promisedFiles(archive.graph);
+  const clashes = new Set();
+  const promised = promisedFiles(archive.graph, clashes);
   const files = new Map();
-  const integrity = { expected: promised.size, ok: 0, missing: [], damaged: [], extra: [], unchecked: 0, truncated: zip.truncated, index: problems };
+  const integrity = newIntegrity(promised.size, { truncated: zip.truncated, index: problems });
   const used = new Set();
   const total = [...promised.values()].reduce((sum, f) => sum + (Number(f.bytes) || 0), 0) || 1;
   let seen = 0;
@@ -150,11 +173,20 @@ async function importZipBlob(blob, onProgress) {
   for (const [path, info] of promised) {
     const key = normalizeKey(path).normalize('NFC');
     // The Node engine keeps its files beside the index rather than in files/.
-    const entry = byName.get(`files/${key}`) || byName.get(key);
-    if (!entry) { unmatched.push([path, info]); continue; }
-    used.add(entry);
-    const { data, reason, checked } = await check(entry, info, onBytes);
-    if (data) files.set(normalizeKey(path), data);
+    const copies = byName.get(`files/${key}`) || byName.get(key);
+    if (!copies) { unmatched.push([path, info]); continue; }
+    // A .zip may hold several files of one name. The last one counts, unless an earlier one is the right one.
+    let best = null;
+    for (const entry of [...copies].reverse()) {
+      used.add(entry);
+      const result = await check(entry, info, onBytes);
+      if (!best || (best.reason && !result.reason)) best = result;
+      if (!best.reason) break;
+    }
+    copies.forEach((entry) => used.add(entry));
+    const { data, checked } = best;
+    const reason = best.reason || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
+    if (data) files.set(path, data);
     if (reason) integrity.damaged.push({ path, reason });
     else integrity.ok += 1;
     if (!reason && !checked) integrity.unchecked += 1;
@@ -169,20 +201,23 @@ async function importZipBlob(blob, onProgress) {
     }
     if (match) {
       used.add(match.entry);
-      files.set(normalizeKey(path), match.data);
+      files.set(path, match.data);
       integrity.ok += 1;
     } else {
       integrity.missing.push({ path, reason: zip.truncated ? 'The .zip was cut off before this file.' : 'It is not in the .zip.' });
     }
   }
-  for (const [name, entry] of byName) {
-    if (!name.startsWith('files/') || used.has(entry)) continue;
-    integrity.extra.push({ path: name });
+  for (const [name, copies] of byName) {
+    const entry = copies.at(-1);
+    if (!name.startsWith('files/') || used.has(entry) || name.split('/').includes('..')) continue;
+    const path = name.slice('files/'.length);
     // Older archives may hold files the index forgot; keep them for the next export.
-    const { data } = await check(entry, {}, noop);
-    if (data) files.set(name.slice('files/'.length), data);
+    const { data, reason } = await check(entry, {}, noop);
+    if (data) files.set(path, data);
+    if (reason) integrity.damaged.push({ path, reason });
+    else integrity.extra.push({ path });
   }
-  integrity.complete = !integrity.missing.length && !integrity.damaged.length && !integrity.truncated;
+  integrity.complete = !integrity.missing.length && !integrity.damaged.length && !integrity.truncated && !integrity.index.length;
   return new LoadedArchive(archive, files, integrity);
 }
 
@@ -192,7 +227,7 @@ async function check(entry, info, onBytes) {
   try {
     data = await entry.blob();
   } catch (err) {
-    return { data: null, reason: `It could not be unpacked: ${err.message}.` };
+    return { data: null, reason: `It could not be unpacked: ${err.message || 'its content is damaged'}.` };
   }
   const { size, crc32, sha256 } = await fingerprint(data, { onBytes });
   if (info.sha256 ? sha256 !== info.sha256 : crc32 !== entry.crc32) {

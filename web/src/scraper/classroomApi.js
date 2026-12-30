@@ -25,14 +25,14 @@ const ID_FIELD = { topic: 'topicId', teachers: 'userId' };
 
 /**
  * Fetch every page and concatenate `key`. An entry that moves between pages
- * while we read is kept once. If a page fails for good, the error carries what
+ * while we read is kept once, in its newest version. If a page fails for good, the error carries what
  * did arrive as `partialItems`.
  */
 async function listAll(session, path, key, params = {}, { delayMs = 120, signal } = {}) {
   const wait = session.sleep || sleep;
   const items = new Map();
-  // Distinct raw entries, counted apart from the merge above, so that the report
-  // compares two independent numbers.
+  // Counted by whatever identifier the entry itself has, apart from the merge
+  // above, so that the report compares two independent numbers.
   const received = new Set();
   const seenTokens = new Set();
   const result = () => Object.assign([...items.values()], { received: received.size });
@@ -56,8 +56,8 @@ async function listAll(session, path, key, params = {}, { delayMs = 120, signal 
     }
     for (const item of data?.[key] || []) {
       const id = item[ID_FIELD[key] || 'id'] ?? JSON.stringify(item);
-      if (!items.has(id)) items.set(id, item);
-      received.add(JSON.stringify(item));
+      if (!items.has(id) || (item.updateTime || '') > (items.get(id).updateTime || '')) items.set(id, item);
+      received.add(item.id ?? item.topicId ?? item.userId ?? JSON.stringify(item));
     }
     if (pageToken) seenTokens.add(pageToken);
     pageToken = data?.nextPageToken;
@@ -109,6 +109,33 @@ export function listCourseWorkMaterials(session, courseId, { teaching = false, .
 
 export function listAnnouncements(session, courseId, { teaching = false, ...opts } = {}) {
   return listAll(session, `/courses/${courseId}/announcements`, 'announcements', { announcementStates: states(teaching) }, opts);
+}
+
+/**
+ * Rubrics of the given assignments, as [{ courseWorkId, rubric }]. Google has
+ * no list for a whole course, so each assignment is asked for on its own. An
+ * account that may not read them is refused at the first one.
+ */
+export async function listRubrics(session, courseId, courseWorkIds, { signal } = {}) {
+  const found = new Map();
+  const queue = [...courseWorkIds];
+  let failure = null;
+  const result = () => courseWorkIds.flatMap((id) => (found.get(id) || []).map((rubric) => ({ courseWorkId: id, rubric })));
+  const worker = async () => {
+    while (queue.length && !failure) {
+      const id = queue.shift();
+      try {
+        found.set(id, await listAll(session, `/courses/${courseId}/courseWork/${id}/rubrics`, 'rubrics', {}, { delayMs: 0, signal }));
+      } catch (err) {
+        if (err.status === 404) continue; // The assignment was deleted meanwhile.
+        if (!found.size && ['not_allowed', 'other'].includes(explain(err).code)) err.code = 'rubrics_refused';
+        failure ||= err;
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (failure) throw Object.assign(failure, { partialItems: result() });
+  return result();
 }
 
 /** All of the signed-in student's submissions in a course, in one list ("-" means every coursework). */

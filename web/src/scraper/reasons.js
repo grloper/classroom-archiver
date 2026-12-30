@@ -28,6 +28,33 @@ export const REASONS = {
     'Google usually lifts this within 24 hours. Try the failed items again tomorrow.',
     true
   ),
+  daily_limit: entry(
+    'daily_limit',
+    'The Google project behind this app used up its requests for today.',
+    'Try the failed items again tomorrow.',
+    true
+  ),
+  no_course: entry(
+    'no_course',
+    'This account has no such class.',
+    'Check that the address is of a class you are in, and that you signed in with the right account.'
+  ),
+  rubrics_refused: entry(
+    'rubrics_refused',
+    'Google does not show the rubrics of this class to this account.',
+    'Open the assignment in Classroom to see its rubric.'
+  ),
+  linked_file: entry(
+    'linked_file',
+    'This link points to a file on another website, and that website did not let the app read it. Only the address is saved.',
+    'Open the link and download the file yourself.'
+  ),
+  linked_file_busy: entry(
+    'linked_file_busy',
+    'This link points to a file on another website, which did not answer properly. Only the address is saved.',
+    'Try the failed items again, or open the link and download the file yourself.',
+    true
+  ),
   too_big_to_export: entry(
     'too_big_to_export',
     'Google does not export documents over 10 MB in this format.',
@@ -128,6 +155,7 @@ export function explain(err) {
   if (['domainPolicy', 'ClassroomApiDisabled', 'ClassroomDisabled'].includes(reason) || /ClassroomApiDisabled|ClassroomDisabled/.test(text)) {
     return pick('admin_block');
   }
+  if (/^dailyLimitExceeded/.test(reason)) return pick('daily_limit');
   if (reason === 'cannotDownloadAbusiveFile') return pick('abusive');
   if (reason === 'cannotDownloadFile') return pick('download_off');
   if (reason === 'downloadQuotaExceeded') return pick('download_quota');
@@ -135,7 +163,7 @@ export function explain(err) {
   if (['fileNotExportable', 'fileNotDownloadable'].includes(reason)) return pick('not_exportable');
   if (status === 401) return pick('signed_out');
   if (status === 404) return pick('no_access');
-  if (status === 429 || status >= 500 || /rate|quota|EXHAUSTED/i.test(reason)) return pick('busy');
+  if (status === 429 || status >= 500 || reason === 'no_answer' || /rate|quota|EXHAUSTED/i.test(reason)) return pick('busy');
   if (status === 403) return pick('not_allowed');
   if (status === 0) return pick('network');
   return pick('other');

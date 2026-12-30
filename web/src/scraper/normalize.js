@@ -41,7 +41,7 @@ export function normalizeCourse(course, teachers = []) {
     section: course.section || '',
     description: course.description || '',
     room: course.room || '',
-    raw: course
+    raw: teachers.length ? { ...course, teachers } : course
   };
 }
 
@@ -190,7 +190,7 @@ export function describeSubmission(sub) {
   };
 }
 
-export function normalizeCourseWork(courseId, courseWork, submissions = []) {
+export function normalizeCourseWork(courseId, courseWork, submissions = [], rubric = null) {
   const id = `${courseId}:courseWork:${courseWork.id}`;
   const attachments = extractAttachments(courseWork.materials, id);
 
@@ -214,6 +214,7 @@ export function normalizeCourseWork(courseId, courseWork, submissions = []) {
     ...common(courseWork),
     ...(courseWork.maxPoints != null ? { max_points: courseWork.maxPoints } : {}),
     ...(courseWork.multipleChoiceQuestion?.choices ? { choices: courseWork.multipleChoiceQuestion.choices } : {}),
+    ...(rubric ? { rubric } : {}),
     ...(submissions?.length ? { submissions: submissions.map(describeSubmission) } : {}),
     raw: courseWork,
     attachments

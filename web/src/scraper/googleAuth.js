@@ -7,6 +7,7 @@
  * server, no files. The only prerequisite is an OAuth *Web* Client ID whose
  * "Authorized JavaScript origins" include this site's origin.
  */
+import { abortError, sleep } from './googleFetch.js';
 import { config } from '../../config.js';
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
@@ -43,7 +44,7 @@ export function loadGis() {
 /** Extract a course id hint from a pasted Classroom URL (optional convenience). */
 export function parseClassroomUrl(url) {
   if (!url) return null;
-  const match = String(url).match(/classroom\.google\.com\/(?:u\/\d+\/)?c\/([\w-]+)/i);
+  const match = String(url).match(/classroom\.google\.com\/(?:u\/\d+\/)?[a-z]\/([\w-]+)/i);
   return match ? match[1] : null;
 }
 
@@ -63,6 +64,8 @@ export class GoogleSession {
      * open Google's window after a click. Resolves once the person clicked.
      */
     this.onNeedClick = null;
+    /** Set while a renewal waits: gives up on it, so that Stop really stops. */
+    this.cancelRenewal = null;
     this.pending = null;
   }
 
@@ -87,18 +90,18 @@ export class GoogleSession {
     });
   }
 
-  /** Ask Google for an access token. Needs a click unless popups are allowed. */
-  requestToken({ prompt = '', timeoutMs = 0 } = {}) {
+  /**
+   * Ask Google for a permission, without using it yet: who it belongs to is
+   * checked first. Needs a click unless popups are allowed.
+   */
+  requestToken({ prompt = '', timeoutMs = 0, hint = null } = {}) {
     return new Promise((resolve, reject) => {
       if (!this.tokenClient) {
         reject(new Error('Google session not initialized.'));
         return;
       }
-      const timer = timeoutMs
-        ? setTimeout(() => this.settle?.({ error: 'popup_failed_to_open' }), timeoutMs)
-        : null;
-      this.settle = (response) => {
-        this.settle = null;
+      const settle = (response) => {
+        if (this.settle === settle) this.settle = null;
         clearTimeout(timer);
         if (response.error) {
           const err = new Error(describeTokenError(response));
@@ -107,13 +110,16 @@ export class GoogleSession {
           return;
         }
         const granted = response.scope == null ? null : new Set(String(response.scope).split(/\s+/).map(sameScope));
-        this.missingScopes = granted ? this.scopes.filter((scope) => !granted.has(sameScope(scope))) : [];
-        this.accessToken = response.access_token;
-        this.expiresAt = Date.now() + Number(response.expires_in || 3600) * 1000;
-        resolve(this.accessToken);
+        resolve({
+          token: response.access_token,
+          expiresAt: Date.now() + Number(response.expires_in || 3600) * 1000,
+          missingScopes: granted ? this.scopes.filter((scope) => !granted.has(sameScope(scope))) : []
+        });
       };
+      const timer = timeoutMs ? setTimeout(() => settle({ error: 'popup_failed_to_open' }), timeoutMs) : null;
+      this.settle = settle;
       try {
-        this.tokenClient.requestAccessToken({ prompt });
+        this.tokenClient.requestAccessToken({ prompt, ...(hint?.includes('@') ? { login_hint: hint } : {}) });
       } catch (err) {
         this.settle = null;
         clearTimeout(timer);
@@ -126,10 +132,18 @@ export class GoogleSession {
     if (!this.tokenClient) await this.init();
     // Always show Google's screen here: it is how a person switches account or
     // ticks a permission that they left out.
-    await this.requestToken({ prompt: this.accessToken && !this.missingScopes.length ? '' : 'consent' });
-    this.userId = null;
-    await this.loadProfile().catch(() => {});
+    const grant = await this.requestToken({ prompt: this.accessToken && !this.missingScopes.length ? '' : 'consent' });
+    const profile = await this.fetchProfile(grant.token);
+    this.use(grant);
+    this.userId = profile?.id || null;
+    this.account = profile?.emailAddress || profile?.name?.fullName || null;
     return this.accessToken;
+  }
+
+  use({ token, expiresAt, missingScopes }) {
+    this.accessToken = token;
+    this.expiresAt = expiresAt;
+    this.missingScopes = missingScopes;
   }
 
   /**
@@ -149,43 +163,44 @@ export class GoogleSession {
   async renew() {
     if (!this.tokenClient) await this.init();
     const ask = async (timeoutMs) => {
-      await this.requestToken({ prompt: '', timeoutMs });
-      await this.checkSamePerson();
+      const grant = await this.requestToken({ prompt: '', timeoutMs, hint: this.account });
+      await this.checkSamePerson(grant.token);
+      this.use(grant);
     };
+    let over = false;
+    const cancelled = new Promise((_, reject) => { this.cancelRenewal = () => { over = true; reject(abortError()); }; });
     try {
-      if (this.onNeedClick) await ask(SILENT_WAIT_MS).catch(() => this.onNeedClick(ask));
-      else await ask();
+      const renewed = this.onNeedClick ? ask(SILENT_WAIT_MS).catch((err) => { if (over) throw err; return this.onNeedClick(ask); }) : ask();
+      await Promise.race([renewed, cancelled]);
     } catch (err) {
-      err.code = 'signed_out';
+      err.code ||= 'signed_out';
       this.expiresAt = 0;
       throw err;
+    } finally {
+      this.cancelRenewal = null;
     }
     return this.accessToken;
   }
 
   /** Continuing as somebody else would mix two people's classes in one archive. */
-  async checkSamePerson() {
-    if (!this.userId) return;
-    const now = await this.fetchProfile().catch(() => null);
-    if (now?.id && now.id !== this.userId) {
-      this.expiresAt = 0;
-      throw new Error('That is a different Google account. Choose the one you started with.');
+  async checkSamePerson(token) {
+    if (!this.userId) return; // Google never told us who started, so there is nothing to compare.
+    const now = await this.fetchProfile(token);
+    if (!now?.id) throw new Error('Google did not confirm which account this is. Press Continue to try again.');
+    if (now.id !== this.userId) throw new Error('That is a different Google account. Choose the one you started with.');
+  }
+
+  /** Who a permission belongs to, or null if Google does not say. */
+  async fetchProfile(token) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt) await sleep(400 * 2 ** attempt);
+      const res = await fetch('https://classroom.googleapis.com/v1/userProfiles/me', {
+        headers: { Authorization: `Bearer ${token}` }
+      }).catch(() => null);
+      if (res?.ok) return res.json();
+      if (res && res.status < 500 && res.status !== 429) return null;
     }
-  }
-
-  async fetchProfile() {
-    const res = await fetch('https://classroom.googleapis.com/v1/userProfiles/me', {
-      headers: { Authorization: `Bearer ${this.accessToken}` }
-    });
-    return res.ok ? res.json() : null;
-  }
-
-  /** Best-effort account name for display + archive metadata. */
-  async loadProfile() {
-    const profile = this.accessToken ? await this.fetchProfile() : null;
-    this.userId = profile?.id || null;
-    this.account = profile?.emailAddress || profile?.name?.fullName || null;
-    return this.account;
+    return null;
   }
 
   signOut() {

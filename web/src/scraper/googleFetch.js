@@ -61,11 +61,12 @@ const GOOGLE_HOST = /(^|\.)(googleapis\.com|google\.com|googleusercontent\.com)$
 
 export async function googleFetch(session, url, options = {}) {
   if (!GOOGLE_HOST.test(new URL(url).hostname)) throw new GoogleApiError('Refused to send the sign-in to a non-Google address.');
-  const { responseType = 'json', retries = 5, signal, headers = {}, method = 'GET', stallMs = 120_000 } = options;
+  const { responseType = 'json', retries = 5, signal, headers = {}, method = 'GET', stallMs = 120_000, resume = true } = options;
   const wait = session.sleep || sleep;
   const received = { parts: [], size: 0 }; // survives retries, so a dropped download continues
   let attempt = 0;
   let renewals = 0;
+  let before = 0;
 
   for (;;) {
     if (signal?.aborted) throw abortError();
@@ -108,6 +109,11 @@ export async function googleFetch(session, url, options = {}) {
     } finally {
       watch.done();
     }
+
+    // A slow line that keeps delivering is not a failure, however often it drops.
+    if (!resume) Object.assign(received, { parts: [], size: 0 });
+    if (received.size > before) attempt = 0;
+    before = received.size;
 
     if (failure.status === 401) {
       if (renewals >= 2) throw failure;
@@ -160,7 +166,7 @@ export function stallWatch(outer, stallMs) {
   return watch;
 }
 
-async function readBlob(res, received, watch) {
+export async function readBlob(res, received, watch) {
   if (received.size && res.status !== 206) { // The server sent the file from the start again.
     received.parts = [];
     received.size = 0;
@@ -203,5 +209,9 @@ async function readError(res) {
     error?.status ||
     '';
   const text = error?.message || body?.error_description || res.statusText || 'no details given';
-  return new GoogleApiError(`Google API error ${res.status}: ${text}`, { status: res.status, reason });
+  const failure = new GoogleApiError(`Google API error ${res.status}: ${text}`, { status: res.status, reason });
+  // A refusal in Google's own format is final. A bare page saying 403 is its
+  // front door being overloaded or suspicious, and passes.
+  if (res.status === 403 && !error) Object.assign(failure, { retry: true, reason: 'no_answer' });
+  return failure;
 }

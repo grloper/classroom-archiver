@@ -48,7 +48,8 @@ A `.zip` holds:
 | --- | --- |
 | `files/…` | The files, by course, topic and item |
 | `manifest.json` | All text, dates, links and grades, plus Google’s own answers |
-| `REPORT.txt` | What Google returned, what is here, and what is not and why |
+| `master_index.json` | The same without Google’s answers, in the CLI engine’s format; also the spare index |
+| `README.txt`, `REPORT.txt` | How to open it; what Google returned, what is here, and what is not and why |
 | `CHECKSUMS.sha256` | A SHA-256 of every file (`sha256sum -c CHECKSUMS.sha256`) |
 
 ## What is promised
@@ -56,9 +57,10 @@ A `.zip` holds:
 - **Nothing goes missing silently.** Every item and attachment Google returns is
   in the archive. One that could not be saved says why and what to do.
 - **Same classroom, same archive.** Order, names and paths do not depend on the
-  order or speed of Google’s answers. Only the time in `meta` changes.
+  order or speed of Google’s answers. Only the time it was made is different.
 - **Files are checked** against Google’s checksum when they arrive, when the
-  `.zip` is written, and again when it is opened.
+  `.zip` is written, and again when it is opened. A copy that lost something says
+  so when opened, and in the `REPORT.txt` of the next export.
 
 ## Tests
 

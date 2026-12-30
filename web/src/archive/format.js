@@ -144,7 +144,9 @@ export function normalizeArchive(input, meta = {}) {
   if (!input || typeof input !== 'object') throw new Error('Not a valid archive file.');
 
   if (input.format === ARCHIVE_FORMAT && input.graph) {
-    return { ...input, graph: sanitizeGraph(input.graph), meta: { ...input.meta, counts: countGraph(input.graph) } };
+    const { report, ...rest } = input;
+    const graph = sanitizeGraph(input.graph);
+    return { ...sanitizeReport(report), ...rest, graph, meta: { ...input.meta, counts: countGraph(graph) } };
   }
   if (Array.isArray(input.courses) && input.courses.some((c) => Array.isArray(c.topics))) {
     // A bare graph (already nested) — e.g. the Node engine's master_index.json.
@@ -165,31 +167,57 @@ const withDefaults = (object, defaults) => {
   return out;
 };
 
+/** Paths stay inside files/, whoever made the archive. */
+function safePath(path) {
+  if (path == null) return null;
+  const parts = String(path).split(/[\\/]+/).filter((p) => p && p !== '.' && p !== '..');
+  return parts.length ? parts.join('/') : null;
+}
+
+const TEXT_FIELDS = ['id', 'name', 'title', 'teacher', 'section', 'description', 'room', 'type', 'filename', 'mime_type', 'provider', 'status',
+  'source_url', 'download_url', 'url', 'created_at', 'due_date', 'reason', 'skipped_reason', 'help', 'folder_path', 'label'];
+
+/** The viewer treats these as text; a broken or hostile file may hold anything. */
+function textual(object) {
+  const out = { ...object };
+  for (const key of TEXT_FIELDS) if (out[key] != null && typeof out[key] !== 'string') out[key] = String(out[key]);
+  return out;
+}
+
+const list = (value) => (Array.isArray(value) ? value.filter((v) => v && typeof v === 'object') : []);
+
+/** The report as written, or nothing if it is not one. */
+function sanitizeReport(report) {
+  const whole = report && typeof report === 'object' && Array.isArray(report.lists) && report.in_archive && typeof report.in_archive === 'object';
+  return whole ? { report: { ...report, lists: list(report.lists), google_limits: Array.isArray(report.google_limits) ? report.google_limits : [] } } : {};
+}
+
 /**
  * Defensive: guarantee the fields the viewer reads. Only gaps are filled;
- * whatever the file holds comes back exactly as it was written.
+ * whatever a sound file holds comes back exactly as it was written.
  */
 export function sanitizeGraph(graph) {
-  const list = (value) => (Array.isArray(value) ? value.filter((v) => v && typeof v === 'object') : []);
   return {
     ...graph,
     generated_at: graph.generated_at || new Date().toISOString(),
     courses: list(graph.courses).map((c) => ({
-      ...withDefaults(c, {
+      ...withDefaults(textual(c), {
         name: c.id || 'Untitled course', teacher: '', url: '', created_at: null, section: '', description: '', room: ''
       }),
       topics: list(c.topics).map((t) => ({
-        ...withDefaults(t, { title: 'Untitled topic' }),
+        ...withDefaults(textual(t), { title: 'Untitled topic' }),
         materials: list(t.materials).map((m) => ({
-          ...withDefaults(m, {
+          ...withDefaults(textual(m), {
             title: 'Untitled', description: '', type: 'material', due_date: null, source_url: null, local_path: null
           }),
+          ...(m.choices != null ? { choices: Array.isArray(m.choices) ? m.choices.map(String) : [] } : {}),
+          ...(m.submissions != null ? { submissions: list(m.submissions) } : {}),
           attachments: list(m.attachments).map((a) => ({
-            ...withDefaults(a, {
+            ...withDefaults({ ...textual(a), ...(a.local_path != null ? { local_path: safePath(a.local_path) } : {}) }, {
               filename: 'attachment', local_path: null, mime_type: '', provider: 'link', file_id: null,
               source_url: a.url ?? null, download_url: null, status: 'pending', bytes: null, skipped_reason: null
             }),
-            downloaded_files: list(a.downloaded_files)
+            downloaded_files: list(a.downloaded_files).map((f) => (f.local_path != null ? { ...f, local_path: safePath(f.local_path) } : f))
           }))
         }))
       }))
@@ -267,34 +295,40 @@ export async function decodeSharePayload(encoded) {
   return normalizeArchive(obj, { source: 'share-link' });
 }
 
+const isOwnWork = (a) => a.is_submission || String(a.filename).startsWith('[My Submission]');
+
 /**
- * Strip binary/local references for an inline share link — receivers cannot
- * read another person's local files, so we drop `local_path` and keep only
- * links/metadata. Keeps the link small and avoids dangling file references.
+ * The class material without anything about the person who saved it: no grades,
+ * answers, own files, drafts, account, or Google's raw answers.
+ *
+ * For a share link the saved files are left out too, since receivers cannot
+ * read them. `keepFiles` keeps them, for a .zip made to be shared.
  */
-export function makeShareable(archive) {
+export function makeShareable(archive, { keepFiles = false } = {}) {
   const graph = sanitizeGraph(archive.graph);
   for (const c of graph.courses) {
     delete c.raw;
     for (const t of c.topics) {
       delete t.raw;
+      t.materials = t.materials.filter((m) => !m.synthetic && m.state !== 'DRAFT');
       for (const m of t.materials) {
         delete m.raw;
         delete m.submissions; // Grades and answers are nobody else's business.
         m.local_path = null;
-        m.attachments = m.attachments.map((a) => ({
-          ...omit(a, 'raw', 'sha256', 'detail', 'help', 'reason', 'code', 'retryable', 'modified_at', 'google_type'),
+        m.attachments = m.attachments.filter((a) => !isOwnWork(a)).map((a) => (keepFiles ? omit(a, 'raw', 'detail', 'resource_key') : {
+          ...omit(a, 'raw', 'sha256', 'detail', 'help', 'reason', 'code', 'retryable', 'modified_at', 'google_type', 'resource_key'),
           local_path: null,
           status: ['complete', 'partial'].includes(a.status) ? 'reference' : a.status,
           downloaded_files: []
         }));
       }
     }
+    c.topics = c.topics.filter((t) => t.materials.length || !t.synthetic);
   }
   return {
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
-    meta: { ...archive.meta, account: null, shared: true },
+    meta: { ...archive.meta, account: null, shared: true, counts: countGraph(graph) },
     graph
   };
 }
