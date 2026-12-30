@@ -26,6 +26,7 @@ export function renderScraper(handlers) {
   let stopper = null;
   let finished = false;
   let lastChoice = null;
+  let unknownRuns = 0;
 
   const root = el('div', { class: 'wizard' });
 
@@ -214,7 +215,8 @@ export function renderScraper(handlers) {
       toast(err.message, 'error', 6000);
       return;
     }
-    const choice = JSON.stringify([courseFilterIds, driveCheck.checked]);
+    const person = session.userId || session.driveId || `unknown ${unknownRuns += 1}`;
+    const choice = JSON.stringify([person, courseFilterIds, driveCheck.checked]);
     if ((fresh || choice !== lastChoice) && handlers.mayReplace?.() === false) return;
     lastChoice = choice;
     // Running a finished archive again reads the classes anew.

@@ -114,8 +114,11 @@ function withoutRaw({ raw, ...node }) {
  * copy. Otherwise a second export would give the damaged bytes fresh checksums.
  */
 function withLosses(archive, integrity) {
-  if (!integrity?.damaged.length && !integrity?.index.length) return archive;
-  return { ...archive, losses: { damaged: integrity.damaged.map((d) => d.path), index: integrity.index } };
+  if (!integrity) return archive;
+  const copy = { ...archive };
+  delete copy.losses; // What the file said when it was opened is in `integrity`, checked anew.
+  if (!integrity.damaged.length && !integrity.index.length) return copy;
+  return { ...copy, losses: { damaged: integrity.damaged.map((d) => d.path), index: integrity.index } };
 }
 
 /** A .zip to give to other people: the class material, without grades, own work, drafts or the account. */
@@ -123,7 +126,7 @@ export function exportShareZip(archive, files, { integrity = null, ...options } 
   const shareable = makeShareable(archive, { keepFiles: true });
   const promised = promisedFiles(shareable.graph);
   // Even the name of a file that was left out is nobody else's business.
-  const known = integrity && { damaged: integrity.damaged.filter((d) => promised.has(d.path)), index: [] };
+  const known = integrity && { damaged: integrity.damaged.filter((d) => promised.has(d.path)), index: integrity.index.map((d) => ({ ...d, path: d.path.split('/').pop() })) };
   return exportZip(shareable, new Map([...files].filter(([path]) => promised.has(path))), { ...options, integrity: known });
 }
 

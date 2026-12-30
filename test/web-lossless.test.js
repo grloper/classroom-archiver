@@ -913,3 +913,36 @@ test('a cut .zip with long size records gives back what came before the cut', as
   const loaded = await importFile(new File([new Blob(parts).slice(0, -60)], 'x.zip'));
   assert.deepEqual([loaded.integrity.ok, loaded.integrity.truncated], [1, true]);
 });
+
+test('a retry that goes worse keeps what an earlier try had read', async () => {
+  let worse = false;
+  const google = install(tiny([driveFile('doc')], (url) => {
+    if (url.pathname.endsWith('/courseWork')) {
+      if (worse || url.searchParams.get('pageToken')) return refuse(503, 'backendError');
+      return reply({ courseWork: [{ id: 'w', title: 'W', materials: [driveFile('doc')] }], nextPageToken: 'p2' });
+    }
+    if (url.pathname.endsWith('/export')) return !worse && url.searchParams.get('mimeType') === 'application/pdf' ? reply('%PDF', 200, 'application/pdf') : refuse(503, 'backendError');
+    return onDrive({ doc: { mimeType: 'application/vnd.google-apps.document' } })(url);
+  }));
+  try {
+    const session = fakeSession(google);
+    const one = await scrapeClassroom({ session });
+    worse = true;
+    const two = await scrapeClassroom({ session, cache: one.cache });
+    assert.deepEqual(assembleArchive(two, { generatedAt: WHEN }), assembleArchive(one, { generatedAt: WHEN }));
+    assert.equal(two.files.size, 1);
+  } finally {
+    google.restore();
+  }
+});
+
+test('a changed index is still said in a copy for sharing, and repaired damage is forgotten', async () => {
+  const integrity = { damaged: [], index: [{ path: 'my name/manifest.json', reason: 'it was changed after the archive was saved' }] };
+  const shared = await exportShareZip(first.archive, blobs(first.files), { integrity });
+  const loaded = await importFile(new File([shared], 's.zip'));
+  assert.equal(loaded.integrity.complete, false);
+  assert.ok(!(await inside(shared, 'manifest.json')).includes('my name'));
+  const path = first.files.keys().next().value;
+  const fixed = await exportZip({ ...first.archive, losses: { damaged: [path], index: [] } }, blobs(first.files), { integrity: { damaged: [], index: [] } });
+  assert.equal((await fingerprint(fixed)).sha256, (await fingerprint(zip)).sha256);
+});

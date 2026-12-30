@@ -32,7 +32,8 @@ const CONCURRENCY = 4;
 
 /** Everything already read successfully, so a second run repeats only what failed. */
 export function createCache() {
-  return { lists: new Map(), items: new Map(), known: new Map() };
+  // `best` keeps the fullest answer to something that never came whole, so a worse retry loses nothing.
+  return { lists: new Map(), items: new Map(), known: new Map(), best: new Map() };
 }
 
 export async function scrapeClassroom({
@@ -115,6 +116,9 @@ async function readCourse({ session, course, me, signal, cache, entities, google
       // Google may keep rubrics to teachers. That is its answer, not a failure of ours.
       if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
       if (outcome.code === 'rubrics_some') outcome.state = 'partial';
+      const earlier = cache.best.get(key);
+      if (outcome.state !== 'complete' && earlier?.count > outcome.count) outcome = earlier;
+      if (outcome.state === 'partial') cache.best.set(key, outcome);
       if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
       else warn(`${list} in “${course.name || course.id}”: ${outcome.state === 'failed' ? 'could not be read' : `only ${outcome.count} could be read`}. ${outcome.reason}`);
     }
@@ -221,7 +225,11 @@ async function fetchAttachments({ session, entities, results, includeDrive, cach
       : [attachment.provider, attachment.source_url, attachment.title]);
     // The same file is often attached in several places. Fetch it once.
     if (!cache.items.has(key)) {
-      const promise = fetchOne(session, attachment, cache.known.get(attachment.file_id), signal);
+      const promise = fetchOne(session, attachment, cache.known.get(attachment.file_id), signal).then((result) => {
+        if (result.state === 'failed' && cache.best.has(key)) return cache.best.get(key);
+        if (result.state === 'partial') cache.best.set(key, result);
+        return result;
+      });
       cache.items.set(key, promise);
       // Forget it if another try could end differently.
       promise.then((r) => { if (['failed', 'partial'].includes(r.state) || r.retryable) cache.retry?.add(key); }, () => cache.items.delete(key));

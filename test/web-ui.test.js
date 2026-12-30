@@ -197,3 +197,36 @@ test('a wrong earlier .zip can be chosen again, also after the hour is over', ()
     Date.now = now;
   }
 }));
+
+test('signing in as somebody else does not replace the first person’s unsaved archive without a question', () => open(async (page, google) => {
+  google.answer = (url) => (url.pathname === '/drive/v3/files/file-Alpha' ? refused(404) : null);
+  page.nextSignIn.push({ access_token: 'A', scope: 'only-one' });
+  page.button(/Sign in/).click();
+  await page.until(() => page.button(/Sign in again/));
+  await page.pause(20);
+  page.button(/Start archiving/).click();
+  await page.finish();
+  page.nextSignIn.push({ access_token: 'B' });
+  page.button(/Sign in again/).click();
+  await page.until(() => /Connected as B/.test(page.text()));
+  await page.pause(20);
+  page.answers.push(false);
+  page.button(/Try the 1 failed again/).click();
+  await page.pause(20);
+  assert.match(page.questions[0], /was not saved/);
+}));
+
+test('an archive that opens too late does not cover the page the person went on to', () => open(async (page) => {
+  for (const [name, content] of [['late.zip', 'broken'], ['late.json', JSON.stringify({ courses: [{ id: 'o', name: 'Late class', topics: [] }] })]]) {
+    await page.go('#/');
+    const input = page.root.all((e) => e.attributes.type === 'file')[0];
+    const file = new File([content], name);
+    const slow = { name, size: file.size, text: async () => { await page.pause(60); return file.text(); }, slice: (...a) => ({ arrayBuffer: async () => { await page.pause(60); return file.slice(...a).arrayBuffer(); } }) };
+    const opening = input.fire('change', { target: { files: [slow], value: '' } });
+    await page.go('#/scrape');
+    await opening;
+    await page.pause(150);
+    assert.match(page.text(), /Three quick steps/, name);
+    assert.equal(page.button(/^Export/), undefined, name);
+  }
+}));

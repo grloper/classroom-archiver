@@ -13,6 +13,7 @@ import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename
 const state = { loaded: null, busy: false, fresh: null, unfinished: false, hash: null, wizard: null };
 let appRoot;
 let contentRoot;
+let shown = 0; // Counts pages, so that something slow can tell whether its page is still the one on screen.
 
 export function startApp(rootEl) {
   appRoot = rootEl;
@@ -102,6 +103,7 @@ async function route() {
       return undefined;
     }
   }
+  shown += 1;
   state.hash = location.hash;
   state.wizard = null;
   state.unfinished = false;
@@ -154,10 +156,15 @@ async function route() {
 
 async function loadInto(loader, message) {
   if (!mayLeave()) return;
+  const mine = (shown += 1);
   const screen = loadingScreen(message);
   show(screen);
   try {
     const loaded = await loader({ onProgress: (p) => { screen.querySelector('h3').textContent = p.message; } });
+    if (mine !== shown) { // The person went on to another page meanwhile.
+      loaded.dispose();
+      return;
+    }
     setLoaded(loaded);
     if (location.hash !== '#/view') {
       location.hash = '#/view';
@@ -165,6 +172,7 @@ async function loadInto(loader, message) {
       await route();
     }
   } catch (err) {
+    if (mine !== shown) return;
     console.error(err);
     toast(err.message || 'Could not open that archive.', 'error', 6000);
     setLoaded(null);
