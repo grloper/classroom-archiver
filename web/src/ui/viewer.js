@@ -23,6 +23,7 @@ export function renderViewer(loaded) {
   const collapsedTopics = new Set();
   let allTopicsCollapsed = false;
   let leaveCourse = null; // Phone: closes the class on screen.
+  const chips = []; // [button, is it on?]
   let listScroll = 0; // Phone: where the list of classes was left.
 
   const allTypes = collectTypes(graph);
@@ -99,6 +100,7 @@ export function renderViewer(loaded) {
   function chip(label, onToggle, isActive) {
     const node = el('button', { class: 'chip', onClick: () => { onToggle(); node.classList.toggle('active'); renderContent(); } }, label);
     if (isActive()) node.classList.add('active');
+    chips.push([node, isActive]);
     return node;
   }
   function toggleIn(arr, value) {
@@ -115,8 +117,12 @@ export function renderViewer(loaded) {
     filters.courseId = id;
   }
 
+  /** Back to the list as it was: a search or a filter made inside a class ends with it. */
   function showList() {
     leaveCourse = null;
+    Object.assign(filters, emptyFilters());
+    searchInput.value = '';
+    for (const [node, isActive] of chips) node.classList.toggle('active', isActive());
     selectCourse(null);
     renderSidebar();
     renderContent();
@@ -180,6 +186,7 @@ export function renderViewer(loaded) {
       return el('div', {
         class: `course-item${active ? ' active' : ''}`,
         onClick: () => {
+          if (course.id === null && leaveCourse) return leaveCourse(); // Opened while this was a phone page.
           selectedCourseId = course.id;
           selectedTopicId = null;
           filters.courseId = course.id;
@@ -394,9 +401,11 @@ export function renderViewer(loaded) {
   }
 
   /** On a phone long text starts with a few lines and a button; on a computer it has a box of its own. */
-  function longText(text) {
+  function longText(value) {
+    const text = String(value);
     const box = el('div', { class: 'material-desc', dir: 'auto' }, text);
-    if (text.length <= 280 && text.split('\n').length <= 6) return [box];
+    const perLine = Math.max(28, ((window.innerWidth || 360) - 110) / 6.5);
+    if (text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0) <= 6) return [box];
     const more = el('button', {
       class: 'link-btn show-more',
       onClick: () => { more.textContent = box.classList.toggle('whole') ? 'Show less' : 'Show all'; }
@@ -460,7 +469,12 @@ export function renderViewer(loaded) {
   renderSidebar();
   renderContent();
   // Turned sideways or resized: the same place, laid out for the new width.
-  onPhoneChange(root, renderContent);
+  onPhoneChange(root, () => {
+    if (isPhone() && selectedCourseId !== null) leaveCourse ??= openLayer(showList);
+    if (selectedTopicId) expandedSidebarCourses.add(selectedCourseId);
+    renderSidebar();
+    renderContent();
+  });
   return root;
 }
 

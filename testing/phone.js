@@ -104,6 +104,16 @@ const steps = {
   more: async (win, say) => { await openCourse(win); const b = await click(win, ['.show-more']); say(`button says ${b.textContent}`); win.scrollTo(0, 700); await wait(200); },
   scrape: null,
   url: async (win) => { await click(win, ['.url-fallback-toggle']); win.scrollTo(0, 400); await wait(400); },
+  /** Turned to a wide page and back: the same class, and one Back still leads to the list. */
+  turn: async (win, say) => {
+    const { style } = win.frameElement; const narrow = style.width;
+    const seen = () => `${win.document.querySelectorAll('.course-hero h1').length} open, sidebar ${win.document.querySelector('.sidebar').getClientRects().length ? 'shown' : 'hidden'}`;
+    await openCourse(win); style.width = '1000px'; await wait(300); say(`wide: ${seen()}`);
+    await click(win, ['.course-item', /All courses/]); say(`all: ${seen()}`);
+    await click(win, ['.course-item', /Class 3|Computer/]); say(`picked: ${seen()}`);
+    style.width = narrow; await wait(300); say(`narrow: ${seen()}`);
+    win.history.back(); await wait(400); say(`Back: ${win.document.querySelectorAll('.course-card').length} classes, address ${win.location.hash}`);
+  },
   /** Back from a class, then from a file: is the place on the page still the same? */
   back: async (win, say) => {
     win.scrollTo(0, 240); await wait(100);

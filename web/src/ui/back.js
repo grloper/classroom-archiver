@@ -7,8 +7,9 @@ const layers = [];
 
 const depthNow = () => window.history?.state?.layer || 0;
 
-/** Called once, when the app starts. */
+/** Called once, when the app starts. A reload closes every layer, so the address must not remember one. */
 export function listenForBack() {
+  if (depthNow()) window.history.replaceState(null, '');
   window.addEventListener('popstate', onPop);
 }
 

@@ -329,3 +329,43 @@ test('on a computer: every class and item on one page, as before', () => open(as
   await page.until(() => /Work of Alpha.*Work of Beta/s.test(page.text()));
   assert.equal(onScreen(page, 'course-card').length, 0);
 }));
+
+test('on a phone: a search made inside a class ends with it, and the logo with Cancel leaves the class open', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => onScreen(page, 'course-card').length === 2);
+
+  page.button(/Alpha/).click();
+  const search = page.root.all((e) => e.getAttribute('type') === 'search')[0];
+  search.value = 'nothing like this';
+  await search.fire('input');
+  page.button(/^Assignment$/).click();
+  assert.match(page.text(), /No matching items/);
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'the whole list is back');
+  assert.equal(search.value, '');
+  assert.equal(page.button(/^Assignment$/).classList.contains('active'), false);
+
+  page.button(/Beta/).click();
+  page.answers.push(false);
+  onScreen(page, 'brand')[0].click();
+  await page.pause(20);
+  assert.equal(page.questions.length, 1);
+  assert.match(page.text(), /Work of Beta/, 'still in the same class');
+}, { phone: true }));
+
+test('a link to an archive: Back leaves it instead of opening it again, and its address stays for a reload', () => open(async (page, google) => {
+  google.answer = (url) => url.hostname === 'files.example' && answerJson({ courses: [{ id: 'c', name: 'Linked class', topics: [{ id: 't', title: 'T', materials: [{ id: 'm', title: 'Linked item', type: 'material', attachments: [], submissions: [{ state: 'TURNED_IN', answer: ['one', 'two'] }] }] }] }] });
+  await page.go('#/');
+  await page.go('#/view?src=https%3A%2F%2Ffiles.example%2Fa.json');
+  await page.until(() => /Linked class/.test(page.text()));
+  assert.match(page.hash, /src=/);
+  const asked = google.log.length;
+  await back(page);
+  assert.match(page.text(), /Open an archive/);
+  assert.equal(google.log.length, asked, 'nothing was loaded again');
+}, { phone: true }));
+

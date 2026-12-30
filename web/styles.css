@@ -585,7 +585,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   .show-more { display: block; margin: 0; padding: 11px 4px; min-width: 88px; text-align: start; font-size: 14px; }
   .attach { min-height: 52px; }
   .attach > svg { flex-shrink: 0; }
-  .attach.failed .attach-sub, .attach.partial .attach-sub { overflow-wrap: anywhere; }
+  .attach-sub { overflow-wrap: anywhere; }
   .submission > summary, .report-group > summary { padding: 13px 0; }
   .report-group { padding: 0; }
   .report-group > .report-list { margin: 0 0 12px; }

@@ -33,7 +33,8 @@ export function startApp(rootEl) {
 function renderTopbar() {
   const actions = el('div', { class: 'topbar-actions' });
   const bar = el('header', { class: 'topbar' }, [
-    el('div', { class: 'brand', onClick: () => navigate('#/') }, [
+    // Asked before the address changes, so that a Cancel leaves everything where it is.
+    el('div', { class: 'brand', onClick: () => { if (mayLeave()) navigate('#/'); } }, [
       el('div', { class: 'brand-mark' }, icon('archive', { size: 20 })),
       el('div', { class: 'brand-name' }, config.appName),
       el('span', { class: 'brand-badge' }, `v${config.version}`)
@@ -133,22 +134,30 @@ async function route() {
 
   if (path === '/view') {
     if (params.get('data')) {
-      return loadInto(() => importFromShareData(params.get('data')), 'Opening shared archive…');
+      return loadInto(() => importFromShareData(params.get('data')), 'Opening shared archive…', { link: true });
     }
     if (params.get('src')) {
-      return loadInto((options) => importFromUrl(params.get('src'), options), 'Loading archive…');
+      return loadInto((options) => importFromUrl(params.get('src'), options), 'Loading archive…', { link: true });
     }
-    if (state.loaded) {
-      try {
-        return show(renderViewer(state.loaded));
-      } catch (err) {
-        console.error(err);
-        toast('This archive cannot be shown. Its index does not look like one of ours.', 'error', 6000);
-      }
-    }
+    if (state.loaded && showViewer()) return undefined;
   }
 
-  // Landing / Import view if no active archive
+  showLanding();
+}
+
+function showViewer() {
+  try {
+    show(renderViewer(state.loaded));
+    return true;
+  } catch (err) {
+    console.error(err);
+    toast('This archive cannot be shown. Its index does not look like one of ours.', 'error', 6000);
+    return false;
+  }
+}
+
+/** Landing / import page, when there is no archive to show. */
+function showLanding() {
   setLoaded(null);
   show(renderLanding({
     onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
@@ -158,7 +167,8 @@ async function route() {
   }));
 }
 
-async function loadInto(loader, message) {
+/** `link`: the address itself names the archive. It stays, so a reload opens it again and Back leaves it. */
+async function loadInto(loader, message, { link = false } = {}) {
   if (!mayLeave()) return;
   const mine = (shown += 1);
   const screen = loadingScreen(message);
@@ -170,7 +180,9 @@ async function loadInto(loader, message) {
       return;
     }
     setLoaded(loaded);
-    if (location.hash === '#/demo' && location.replace) {
+    if (link) {
+      if (!showViewer()) showLanding();
+    } else if (location.hash === '#/demo' && location.replace) {
       location.replace('#/view'); // Back must not land on the demo again, which would only reopen it.
     } else if (location.hash !== '#/view') {
       location.hash = '#/view';
@@ -181,13 +193,7 @@ async function loadInto(loader, message) {
     if (mine !== shown) return;
     console.error(err);
     toast(err.message || 'Could not open that archive.', 'error', 6000);
-    setLoaded(null);
-    show(renderLanding({
-      onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
-      onUrl: (url) => navigate(`#/view?src=${encodeURIComponent(url)}`),
-      onDemo: () => navigate('#/demo'),
-      onScrape: () => navigate('#/scrape')
-    }));
+    showLanding();
   }
 }
 

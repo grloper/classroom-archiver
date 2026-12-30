@@ -6,12 +6,13 @@ export const PHONE = '(max-width: 820px), (max-height: 500px) and (pointer: coar
 
 export const isPhone = () => window.matchMedia(PHONE).matches;
 
+let query = null;
+let latest = null; // Only the newest page is on screen; older ones, and their files, may be forgotten.
+
 /** Calls back when the page turns into a phone page or back, for example on rotation, while `node` is shown. */
 export function onPhoneChange(node, act) {
-  const query = window.matchMedia(PHONE);
-  if (!query.addEventListener) return;
-  query.addEventListener('change', function changed() {
-    if (node.isConnected) act();
-    else query.removeEventListener('change', changed);
-  });
+  latest = () => { if (node.isConnected) act(); };
+  if (query) return;
+  query = window.matchMedia(PHONE);
+  query.addEventListener?.('change', () => latest());
 }
