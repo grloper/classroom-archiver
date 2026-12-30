@@ -108,7 +108,7 @@ const steps = {
   /** Signed in to the made-up Google: the list of classes to choose from, then a whole run with its report. */
   choose: async (win) => {
     install({ target: win });
-    win.google = { accounts: { oauth2: { initTokenClient: (c) => ({ requestAccessToken: () => setTimeout(() => c.callback({ access_token: 'made-up', expires_in: 3600, scope: c.scope }), 50) }), revoke() {} } } };
+    win.google = { accounts: { oauth2: { initTokenClient: (c) => ({ requestAccessToken: () => setTimeout(() => c.callback({ access_token: 'token-1', expires_in: 3600, scope: c.scope }), 50) }), revoke() {} } } };
     const id = win.document.querySelector('.field input'); id.value = 'made-up-test.apps.googleusercontent.com';
     for (const type of ['input', 'change']) id.dispatchEvent(new win.Event(type, { bubbles: true }));
     await click(win, ['button', /Sign in with Google/]); await wait(1500);
