@@ -47,7 +47,8 @@ export function promisedFiles(graph, clashes = new Set()) {
  * download is a checked one. `onProblems({ missing, damaged })` names the files
  * that were already missing or damaged in the archive being exported.
  */
-export async function exportZip(archive, files = new Map(), { onProgress = noop, onProblems = noop } = {}) {
+export async function exportZip(archive, files = new Map(), { onProgress = noop, onProblems = noop, integrity = null } = {}) {
+  archive = withLosses(archive, integrity);
   const promised = promisedFiles(archive.graph);
   const missing = [...promised.keys()].filter((path) => !files.has(path));
   const damaged = [];
@@ -68,7 +69,7 @@ export async function exportZip(archive, files = new Map(), { onProgress = noop,
     const expected = promised.get(entry.path)?.sha256;
     // A damaged file keeps the checksum it should have, so every tool can tell.
     entry.sum = expected || entry.sha256;
-    if (expected && expected !== entry.sha256) damaged.push(entry.path);
+    if ((expected && expected !== entry.sha256) || archive.losses?.damaged?.includes(entry.path)) damaged.push(entry.path);
   }
   const lost = { missing, damaged };
   if (missing.length || damaged.length) onProblems(lost);
@@ -106,6 +107,15 @@ function withoutRaw({ raw, ...node }) {
   if (node.materials) node.materials = node.materials.map(withoutRaw);
   if (node.submissions) node.submissions = node.submissions.map(withoutRaw);
   return node;
+}
+
+/**
+ * What was found damaged when the archive was opened is written into the new
+ * copy. Otherwise a second export would give the damaged bytes fresh checksums.
+ */
+function withLosses(archive, integrity) {
+  if (!integrity?.damaged.length && !integrity?.index.length) return archive;
+  return { ...archive, losses: { damaged: integrity.damaged.map((d) => d.path), index: integrity.index } };
 }
 
 /** A .zip to give to other people: the class material, without grades, own work, drafts or the account. */

@@ -29,7 +29,7 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
   const empty = report?.in_archive.courses === 0;
   const good = !lost && !spoiled && !empty && report?.counts_match !== false && !totals.not_asked && !totals.pending;
   const headline = good
-    ? 'Everything Google returned is in this archive'
+    ? archive.meta?.shared ? 'A copy for sharing, without grades and personal work' : 'Everything Google returned is in this archive'
     : integrity?.textOnly
       ? 'This copy holds the text and links, not the files'
     : lost

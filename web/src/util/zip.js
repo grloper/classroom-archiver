@@ -243,16 +243,18 @@ async function salvage(blob) {
 async function findDescriptor(blob, start) {
   const STEP = 4 * 1024 * 1024;
   for (let at = start; at < blob.size; at += STEP) {
-    const view = await read(blob, at, at + STEP + 24);
+    const view = await read(blob, at, at + STEP + 26);
     const bytes = new Uint8Array(view.buffer);
     for (let i = bytes.indexOf(0x50); i >= 0 && i < STEP && i + 16 <= bytes.length; i = bytes.indexOf(0x50, i + 1)) {
       if (view.getUint32(i, true) !== DESCRIPTOR) continue;
       const length = at + i - start;
       const crc = view.getUint32(i + 4, true);
-      if (view.getUint32(i + 8, true) === length) return { crc, csize: length, size: view.getUint32(i + 12, true), next: at + i + 16 };
+      // The long form first: its lower half looks exactly like the short one.
       if (i + 24 <= bytes.length && Number(view.getBigUint64(i + 8, true)) === length) {
-        return { crc, csize: length, size: Number(view.getBigUint64(i + 16, true)), next: at + i + 24 };
+        const after = i + 26 <= bytes.length ? view.getUint16(i + 24, true) : 0x4b50;
+        if (after === 0x4b50) return { crc, csize: length, size: Number(view.getBigUint64(i + 16, true)), next: at + i + 24 };
       }
+      if (view.getUint32(i + 8, true) === length) return { crc, csize: length, size: view.getUint32(i + 12, true), next: at + i + 16 };
     }
   }
   return null;

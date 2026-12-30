@@ -99,6 +99,7 @@ export function reportText(archive, lost = { missing: [], damaged: [] }) {
     }
     lines.push('WHAT THE ARCHIVE HELD WHEN IT WAS MADE', '');
   }
+  for (const { path, reason } of archive.losses?.index || []) lines.push(`The index ${path} of an earlier copy was damaged (${reason}), so some of what follows may be incomplete.`, '');
   if (report?.from_google) {
     lines.push('                 Google returned   In this archive');
     for (const [key, label] of [['courses', 'Courses'], ['topics', 'Topics'], ['items', 'Items'], ['attachments', 'Attachments']]) {
@@ -113,7 +114,7 @@ export function reportText(archive, lost = { missing: [], damaged: [] }) {
   const bad = (report?.lists || []).filter((l) => l.state === 'failed' || l.state === 'partial');
   if (bad.length) {
     lines.push('LISTS THAT GOOGLE DID NOT RETURN IN FULL', '');
-    for (const l of bad) lines.push(`- ${l.list} in “${l.course}”: ${l.state === 'failed' ? 'nothing was read' : `only ${l.count} were read`}. ${l.reason}`, `  ${l.help}`);
+    for (const l of bad) lines.push(`- ${l.list} in “${l.course}”: ${l.state === 'failed' ? 'nothing was read' : `only ${l.count} were read`}. ${l.reason}`, ...(l.help ? [`  ${l.help}`] : []));
     lines.push('');
   }
   const left = (report?.lists || []).filter((l) => l.state === 'not_asked');

@@ -5,11 +5,12 @@ import { toast } from './toast.js';
 import { renderLanding } from './landing.js';
 import { renderScraper } from './scraperView.js';
 import { renderViewer } from './viewer.js';
+import { hasUnmarkedWork } from '../archive/format.js';
 import { importFile, importFromUrl, importFromShareData } from '../archive/importer.js';
 import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
 
 /** `fresh` is an archive that was just made and exists only in this tab until it is saved. */
-const state = { loaded: null, busy: false, fresh: null, hash: null, wizard: null };
+const state = { loaded: null, busy: false, fresh: null, unfinished: false, hash: null, wizard: null };
 let appRoot;
 let contentRoot;
 
@@ -74,17 +75,19 @@ function parseHash() {
   return { path: path || '/', params: new URLSearchParams(queryStr || '') };
 }
 
-const wouldLose = () => state.busy || Boolean(state.fresh && !state.fresh.exported);
+const wouldLose = () => state.busy || state.unfinished || Boolean(state.fresh && !state.fresh.exported);
 
 /** Leaving the page that holds an unsaved archive throws it away, so it takes a yes. */
 function mayLeave() {
   if (!wouldLose()) return true;
-  const question = state.busy
-    ? 'The archive is still being made. Leave this page and lose what was read so far?'
-    : 'This archive was not saved yet. Leave and lose it? To keep it, press Cancel and use Export → Download .zip.';
+  const unsaved = state.fresh && !state.fresh.exported;
+  const question = state.busy || (state.unfinished && !unsaved)
+    ? 'The archive is not finished. Leave this page and lose what was read so far?'
+    : `This archive was not saved yet. Leave and lose it? To keep it, press Cancel${state.wizard ? ', then Open and save it,' : ''} and use Export → Download .zip.`;
   if (!window.confirm(question)) return false;
   state.wizard?.stop();
   state.busy = false;
+  state.unfinished = false;
   state.fresh = null;
   return true;
 }
@@ -101,13 +104,15 @@ async function route() {
   }
   state.hash = location.hash;
   state.wizard = null;
+  state.unfinished = false;
 
   if (path === '/scrape') {
     setLoaded(null);
     state.wizard = renderScraper({
       onReady: (loaded) => { state.fresh = loaded; },
       onComplete: (loaded) => { setLoaded(loaded); navigate('#/view'); },
-      onBusy: (busy) => { state.busy = busy; }
+      onBusy: (busy) => { state.busy = busy; },
+      onUnfinished: (unfinished) => { state.unfinished = unfinished; }
     });
     return show(state.wizard);
   }
@@ -198,6 +203,10 @@ function loadedFilesForExport() {
   return files;
 }
 
+/** Older archives do not mark whose file is whose, so those files stay out of anything shared. */
+const unsureNote = () => (hasUnmarkedWork(state.loaded.graph)
+  ? ' This archive was made by an older version that did not mark which files are yours, so all Drive files of assignments are left out.' : '');
+
 function openExportMenu() {
   const overlay = modalShell('Export archive');
   const body = overlay._body;
@@ -211,6 +220,7 @@ function openExportMenu() {
       try {
         let problems = null;
         const blob = await exportZip(state.loaded.archive, loadedFilesForExport(), {
+          integrity: state.loaded.integrity,
           onProblems: (p) => { problems = p; },
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
@@ -226,21 +236,25 @@ function openExportMenu() {
         mount(btn, 'Download .zip');
       }
     }),
-    exportOption('share', 'Download a copy for sharing', 'A .zip with the class material and its files, without your grades, your own work, your drafts and your account.', async (btn) => {
+    exportOption('share', 'Download a copy for sharing', `A .zip with the class material${hasFiles ? ' and its files' : ''}, without your grades, your own work, your drafts and your account.${unsureNote()}`, async (btn) => {
       btn.disabled = true;
       try {
+        let lost = 0;
         const blob = await exportShareZip(state.loaded.archive, loadedFilesForExport(), {
+          integrity: state.loaded.integrity,
+          onProblems: (p) => { lost = p.missing.length + p.damaged.length; },
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
         triggerDownload(blob, suggestFilename(state.loaded.archive, 'zip').replace(/\.zip$/, '-to-share.zip'));
         overlay.remove();
-        toast('Copy for sharing downloaded.', 'success');
+        if (lost) toast(`Copy for sharing downloaded, but ${lost} files are missing or damaged in the archive you opened. The report inside lists them.`, 'error', 9000);
+        else toast('Copy for sharing downloaded.', 'success');
       } catch (err) {
         toast(err.message, 'error', 6000);
         overlay.remove();
       }
     }),
-    exportOption('file', 'Download .json', 'Lightweight metadata only (no files). Great for a quick, tiny backup or to re-share structure.', (btn) => {
+    exportOption('file', 'Download .json', 'The text and links only, no files. It also holds your grades, your own work and your account, so keep it to yourself.', (btn) => {
       triggerDownload(exportJson(state.loaded.archive), suggestFilename(state.loaded.archive, 'json'));
       overlay.remove();
       toast('JSON downloaded.', 'success');
@@ -261,7 +275,7 @@ async function openShare() {
   const children = [];
 
   if (inline.ok) {
-    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades and your own work are left out. Files are not included in a link.'));
+    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades and your own work are left out. Files are not included in a link.' + unsureNote()));
     children.push(linkRow(inline.url));
   } else {
     children.push(el('div', { class: 'notice' }, [icon('info', { size: 18 }), inline.reason]));

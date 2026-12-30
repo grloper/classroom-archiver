@@ -21,6 +21,7 @@ export function renderScraper(handlers) {
   const storedClientId = localStorage.getItem(CLIENT_ID_KEY) || '';
   const session = new GoogleSession(config.google.clientId || storedClientId);
   let running = false;
+  let busyElsewhere = false; // Signing in, or checking an earlier .zip: a run must not start in between.
   let cache = createCache(); // What is already here, so trying again repeats only what failed.
   let stopper = null;
   let finished = false;
@@ -47,11 +48,13 @@ export function renderScraper(handlers) {
   const stopBtn = el('button', { class: 'btn', style: { display: 'none', marginTop: '10px' }, onClick: () => stopper?.abort() }, [icon('x', { size: 16 }), 'Stop']);
   const clickBox = el('div', { style: { display: 'none', marginTop: '12px' } });
   const previousInput = el('input', { type: 'file', accept: '.zip,application/zip', style: { display: 'none' }, onChange: usePrevious });
-  const previousLine = el('div', { class: 'small muted', style: { marginTop: '12px' } }, [
-    'Have an earlier .zip of these classes? ',
+  const previousLine = el('div', { class: 'small muted', style: { marginTop: '12px' } });
+  const offerPrevious = (problem = '') => mount(previousLine, [
+    problem, 'Have an earlier .zip of these classes? ',
     el('button', { class: 'link-btn', onClick: () => previousInput.click() }, 'Continue from it'),
     ' and files that did not change are not downloaded again.', previousInput
   ]);
+  offerPrevious();
   const resultActions = el('div', { style: { display: 'none', marginTop: '14px' } });
 
   const step1 = step(1, 'Connect your Google account', 'Sign in so the app can read your Classroom. Read-only — it can never change or post anything.', [
@@ -89,11 +92,11 @@ export function renderScraper(handlers) {
     step1.classList.toggle('active', !session.isSignedIn);
     step2.classList.toggle('active', session.isSignedIn);
     step3.classList.toggle('active', session.isSignedIn);
-    runBtn.disabled = !session.isSignedIn || running;
+    runBtn.disabled = !session.isSignedIn || running || busyElsewhere;
   }
 
   async function doSignIn() {
-    if (running) return; // Another account halfway through would mix two people's classes.
+    if (running || busyElsewhere) return; // Another account halfway through would mix two people's classes.
     const cid = session.clientId || clientIdField.querySelector('input')?.value?.trim();
     if (!cid) {
       toast('Enter your Google OAuth Client ID first.', 'error');
@@ -102,6 +105,8 @@ export function renderScraper(handlers) {
     session.clientId = cid;
     localStorage.setItem(CLIENT_ID_KEY, cid);
     signInBtn.disabled = true;
+    busyElsewhere = true;
+    updateStepStates();
     mount(signInBtn, [icon('spinner', { size: 17, class: 'spin' }), 'Signing in…']);
     const person = session.userId;
     try {
@@ -113,6 +118,7 @@ export function renderScraper(handlers) {
       // Nothing read for one account may end up in another's archive. The earlier
       // .zip was chosen by hand and is matched file by file, so it stays.
       if (!person || person !== session.userId) cache = { ...createCache(), known: cache.known };
+      busyElsewhere = false;
       if (session.missingScopes.length) {
         signInBtn.disabled = false;
         mount(signInBtn, [icon('google', { size: 17 }), 'Sign in again']);
@@ -132,6 +138,9 @@ export function renderScraper(handlers) {
       signInBtn.disabled = false;
       mount(signInBtn, [icon('google', { size: 17 }), 'Sign in with Google']);
       toast(err.message, 'error', 6000);
+    } finally {
+      busyElsewhere = false;
+      updateStepStates();
     }
   }
 
@@ -169,14 +178,19 @@ export function renderScraper(handlers) {
   async function usePrevious(e) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || running || busyElsewhere) return;
+    busyElsewhere = true;
+    updateStepStates();
     mount(previousLine, [icon('spinner', { size: 14, class: 'spin' }), ' Checking the earlier archive…']);
     try {
-      cache.known = (await cacheFromArchive(await importFile(file))).known;
-      mount(previousLine, `${cache.known.size} files from “${file.name}” will be reused if they did not change.`);
+      const { known } = await cacheFromArchive(await importFile(file));
+      cache.known = known;
+      mount(previousLine, `${known.size} files from “${file.name}” will be reused if they did not change.`);
     } catch (err) {
-      mount(previousLine, `That archive cannot be used: ${err.message}`);
+      offerPrevious(`That archive cannot be used: ${err.message} `);
     }
+    busyElsewhere = false;
+    updateStepStates();
   }
 
   function chosenCourses() {
@@ -190,7 +204,7 @@ export function renderScraper(handlers) {
   }
 
   async function doRun({ fresh = false } = {}) {
-    if (running) return;
+    if (running || busyElsewhere) return;
     let courseFilterIds;
     try {
       courseFilterIds = chosenCourses();
@@ -241,6 +255,7 @@ export function renderScraper(handlers) {
       });
       bar.style.width = '100%';
       finished = true;
+      handlers.onUnfinished?.(false);
 
       const archive = assembleArchive(result, {
         app: config.appName,
@@ -280,6 +295,8 @@ export function renderScraper(handlers) {
       log(stopped ? 'Stopped. What was read is kept; press Continue to go on.' : `✕ ${err.message}`, 'l-warn');
       mount(runBtn, [icon('refresh', { size: 17 }), stopped ? 'Continue' : 'Try again']);
       if (!stopped) toast(err.message, 'error', 6000);
+      if (resultActions.childNodes.length) resultActions.style.display = 'block'; // The archive made before is still here.
+      handlers.onUnfinished?.(cache.lists.size > 0);
     } finally {
       running = false;
       session.cancelRenewal?.();

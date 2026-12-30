@@ -53,7 +53,7 @@ Google Classroom is where your coursework lives — until the term ends, access 
 - 🗂️ **Everything in one place** — courses, topics, assignments, quizzes, announcements, due dates, descriptions, and attachments, all organized and instantly searchable.
 - ⚡ **Zero setup for viewing** — open the site, drop in an archive, and browse. No account, no install, no build step.
 - 📦 **One-click export** — package a whole classroom (including downloaded Drive files) into a single `.zip`, or a tiny metadata `.json`.
-- 🔗 **Share with anyone** — send a link or the file; they open it in the same app with nothing to install.
+- 🔗 **Share with anyone** — send a link, or a copy made for sharing (without your grades and own work); they open it in the same app with nothing to install.
 - 🔒 **Private by design** — everything runs locally in your browser. Read-only Google access; your data never touches a server we control.
 - 🖥️ **Power-user CLI too** — a local-first engine for bulk downloads and automation, producing the exact same archive format.
 

@@ -10,6 +10,8 @@
 import { abortError, sleep } from './googleFetch.js';
 import { config } from '../../config.js';
 
+const PROFILE = 'https://classroom.googleapis.com/v1/userProfiles/me';
+const DRIVE_ABOUT = 'https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress)';
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 let gisLoading = null;
 
@@ -57,6 +59,9 @@ export class GoogleSession {
     this.expiresAt = 0;
     this.account = null;
     this.userId = null;
+    /** Used to recognize the person when Classroom does not say who they are. */
+    this.driveId = null;
+    this.unknownPerson = false;
     /** Permissions the person unticked on Google's consent screen. */
     this.missingScopes = [];
     /**
@@ -133,10 +138,13 @@ export class GoogleSession {
     // Always show Google's screen here: it is how a person switches account or
     // ticks a permission that they left out.
     const grant = await this.requestToken({ prompt: this.accessToken && !this.missingScopes.length ? '' : 'consent' });
-    const profile = await this.fetchProfile(grant.token);
+    const profile = await this.fetchWho(PROFILE, grant.token);
+    const drive = profile?.id ? null : (await this.fetchWho(DRIVE_ABOUT, grant.token))?.user;
     this.use(grant);
     this.userId = profile?.id || null;
-    this.account = profile?.emailAddress || profile?.name?.fullName || null;
+    this.driveId = drive?.permissionId || null;
+    this.unknownPerson = !this.userId && !this.driveId;
+    this.account = profile?.emailAddress || profile?.name?.fullName || drive?.emailAddress || null;
     return this.accessToken;
   }
 
@@ -184,17 +192,18 @@ export class GoogleSession {
 
   /** Continuing as somebody else would mix two people's classes in one archive. */
   async checkSamePerson(token) {
-    if (!this.userId) return; // Google never told us who started, so there is nothing to compare.
-    const now = await this.fetchProfile(token);
-    if (!now?.id) throw new Error('Google did not confirm which account this is. Press Continue to try again.');
-    if (now.id !== this.userId) throw new Error('That is a different Google account. Choose the one you started with.');
+    if (this.unknownPerson) throw new Error('Google does not say whose account this is, so the archive cannot safely go on. Press Stop, sign in again and tick every box.');
+    if (!this.userId && !this.driveId) return;
+    const now = this.userId ? (await this.fetchWho(PROFILE, token))?.id : (await this.fetchWho(DRIVE_ABOUT, token))?.user?.permissionId;
+    if (!now) throw new Error('Google did not confirm which account this is. Press Continue to try again.');
+    if (now !== (this.userId || this.driveId)) throw new Error('That is a different Google account. Choose the one you started with.');
   }
 
   /** Who a permission belongs to, or null if Google does not say. */
-  async fetchProfile(token) {
+  async fetchWho(address, token) {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       if (attempt) await sleep(400 * 2 ** attempt);
-      const res = await fetch('https://classroom.googleapis.com/v1/userProfiles/me', {
+      const res = await fetch(address, {
         headers: { Authorization: `Bearer ${token}` }
       }).catch(() => null);
       if (res?.ok) return res.json();
@@ -209,6 +218,7 @@ export class GoogleSession {
     this.expiresAt = 0;
     this.account = null;
     this.userId = null;
+    this.driveId = null;
     if (token && window.google?.accounts?.oauth2?.revoke) {
       try {
         window.google.accounts.oauth2.revoke(token, () => {});

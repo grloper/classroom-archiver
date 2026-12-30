@@ -160,7 +160,9 @@ async function importZipBlob(blob, onProgress) {
   const clashes = new Set();
   const promised = promisedFiles(archive.graph, clashes);
   const files = new Map();
-  const integrity = newIntegrity(promised.size, { truncated: zip.truncated, index: problems });
+  // Damage that an earlier copy already had, noted when it was exported again.
+  const before = { damaged: new Set(), index: [], ...readLosses(archive.losses) };
+  const integrity = newIntegrity(promised.size, { truncated: zip.truncated, index: [...before.index, ...problems] });
   const used = new Set();
   const total = [...promised.values()].reduce((sum, f) => sum + (Number(f.bytes) || 0), 0) || 1;
   let seen = 0;
@@ -185,7 +187,7 @@ async function importZipBlob(blob, onProgress) {
     }
     copies.forEach((entry) => used.add(entry));
     const { data, checked } = best;
-    const reason = best.reason || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
+    const reason = best.reason || (before.damaged.has(path) ? 'It was already damaged in the copy this one was made from.' : null) || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
     if (data) files.set(path, data);
     if (reason) integrity.damaged.push({ path, reason });
     else integrity.ok += 1;
@@ -219,6 +221,12 @@ async function importZipBlob(blob, onProgress) {
   }
   integrity.complete = !integrity.missing.length && !integrity.damaged.length && !integrity.truncated && !integrity.index.length;
   return new LoadedArchive(archive, files, integrity);
+}
+
+function readLosses(losses) {
+  if (!losses || typeof losses !== 'object') return {};
+  const index = (Array.isArray(losses.index) ? losses.index : []).map((p) => ({ path: String(p?.path), reason: String(p?.reason) }));
+  return { damaged: new Set(Array.isArray(losses.damaged) ? losses.damaged : []), index };
 }
 
 /** Returns the bytes and, if they are not what they should be, why. */

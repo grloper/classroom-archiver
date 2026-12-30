@@ -155,7 +155,7 @@ export function normalizeArchive(input, meta = {}) {
   }
   if (Array.isArray(input.courses)) {
     // Flat entities from a scrape.
-    const graph = buildGraph(input, input.generated_at);
+    const graph = sanitizeGraph(buildGraph(input, input.generated_at));
     return makeArchive(graph, meta);
   }
   throw new Error('Unrecognized archive shape. Expected a Classroom Archiver export or master_index.json.');
@@ -295,7 +295,15 @@ export async function decodeSharePayload(encoded) {
   return normalizeArchive(obj, { source: 'share-link' });
 }
 
-const isOwnWork = (a) => a.is_submission || String(a.filename).startsWith('[My Submission]');
+const markedOwn = (a) => a.is_submission || String(a.filename).startsWith('[My Submission]');
+// Version 1 and the local engine saved handed-in files under their Drive name,
+// with nothing to tell them from the teacher's. Since version 2 every attachment keeps its title
+// in Classroom beside the file name, and handed-in ones are marked.
+const unmarked = (a, item) => !('title' in a) && a.provider === 'drive' && !['material', 'announcement'].includes(item.type);
+const isOwnWork = (a, item) => markedOwn(a) || unmarked(a, item);
+
+export const hasUnmarkedWork = (graph) =>
+  graph.courses.some((c) => c.topics.some((t) => t.materials.some((m) => m.attachments.some((a) => !markedOwn(a) && unmarked(a, m)))));
 
 /**
  * The class material without anything about the person who saved it: no grades,
@@ -315,7 +323,7 @@ export function makeShareable(archive, { keepFiles = false } = {}) {
         delete m.raw;
         delete m.submissions; // Grades and answers are nobody else's business.
         m.local_path = null;
-        m.attachments = m.attachments.filter((a) => !isOwnWork(a)).map((a) => (keepFiles ? omit(a, 'raw', 'detail', 'resource_key') : {
+        m.attachments = m.attachments.filter((a) => !isOwnWork(a, m)).map((a) => (keepFiles ? omit(a, 'raw', 'detail', 'resource_key') : {
           ...omit(a, 'raw', 'sha256', 'detail', 'help', 'reason', 'code', 'retryable', 'modified_at', 'google_type', 'resource_key'),
           local_path: null,
           status: ['complete', 'partial'].includes(a.status) ? 'reference' : a.status,
@@ -325,7 +333,12 @@ export function makeShareable(archive, { keepFiles = false } = {}) {
     }
     c.topics = c.topics.filter((t) => t.materials.length || !t.synthetic);
   }
+  // Receivers should know when Google did not give the whole class.
+  const lists = (archive.report?.lists || [])
+    .filter((l) => ['failed', 'partial'].includes(l.state) && l.course_id && l.list !== 'Submissions')
+    .map((l) => omit(l, 'detail', 'help', 'retryable'));
   return {
+    ...(keepFiles || lists.length ? { report: buildReport(graph, { lists }) } : {}),
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
     meta: { ...archive.meta, account: null, shared: true, counts: countGraph(graph) },

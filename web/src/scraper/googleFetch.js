@@ -66,7 +66,7 @@ export async function googleFetch(session, url, options = {}) {
   const received = { parts: [], size: 0 }; // survives retries, so a dropped download continues
   let attempt = 0;
   let renewals = 0;
-  let before = 0;
+  let farthest = 0;
 
   for (;;) {
     if (signal?.aborted) throw abortError();
@@ -112,8 +112,10 @@ export async function googleFetch(session, url, options = {}) {
 
     // A slow line that keeps delivering is not a failure, however often it drops.
     if (!resume) Object.assign(received, { parts: [], size: 0 });
-    if (received.size > before) attempt = 0;
-    before = received.size;
+    if (received.size > farthest) {
+      farthest = received.size; // Never lowered, so starting over is not mistaken for progress.
+      attempt = 0;
+    }
 
     if (failure.status === 401) {
       if (renewals >= 2) throw failure;

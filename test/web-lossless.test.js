@@ -18,7 +18,7 @@ import { extractDriveFileId as webDriveId, extractAttachments as webAttachments,
 import * as engineParser from '../src/parsers/classroom.js';
 import { GoogleSession, parseClassroomUrl } from '../web/src/scraper/googleAuth.js';
 import { explain } from '../web/src/scraper/reasons.js';
-import { assembleArchive, buildGraph, makeShareable, encodeSharePayload, decodeSharePayload } from '../web/src/archive/format.js';
+import { assembleArchive, buildGraph, hasUnmarkedWork, makeShareable, encodeSharePayload, decodeSharePayload } from '../web/src/archive/format.js';
 import { eachAttachment, summarize, reportText, retryableCount } from '../web/src/archive/report.js';
 import { exportZip, exportShareZip, exportJson } from '../web/src/archive/exporter.js';
 import { importFile } from '../web/src/archive/importer.js';
@@ -780,4 +780,132 @@ test('the copy for sharing keeps the class material and nothing personal', async
   const loaded = await importFile(new File([shared], 's.zip'));
   assert.equal(loaded.integrity.complete, true);
   assert.ok(loaded.files.size > 70);
+});
+
+// ---------- found in the second review ----------
+
+/** An archive as the previous version wrote it: handed-in files under their Drive name, unmarked. */
+function oldArchive() {
+  const file = (id, name) => ({ id, filename: name, provider: 'drive', file_id: id, source_url: `https://drive.google.com/file/d/${id}/view`, status: 'complete', local_path: `courses/C/T/W/${name}`, bytes: 3, downloaded_files: [] });
+  const item = (id, type, attachments) => ({ id, title: id, type, attachments });
+  return {
+    format: 'classroom-archive', version: 1, meta: {},
+    graph: { generated_at: WHEN, courses: [{ id: 'c', name: 'C', topics: [{ id: 't', title: 'T', materials: [item('W', 'assignment', [file('mine', 'my essay.docx')]), item('M', 'material', [file('theirs', 'slides.pdf')])] }] }] }
+  };
+}
+const packOld = async (damage = '') => {
+  const list = [{ name: 'manifest.json', blob: new Blob([JSON.stringify(oldArchive())]) }];
+  for (const name of ['my essay.docx', 'slides.pdf']) list.push({ name: `files/courses/C/T/W/${name}`, blob: new Blob(['abc']) });
+  for (const e of list) e.crc32 = e.name.endsWith(damage) && damage ? 1 : crc32(await bytesOf(e.blob));
+  return new File([writeZip(list)], 'old.zip');
+};
+
+test('sharing an older archive leaves out files that may be the person’s own', async () => {
+  const loaded = await importFile(await packOld());
+  assert.equal(hasUnmarkedWork(loaded.graph), true);
+  assert.equal(hasUnmarkedWork(first.archive.graph), false);
+  const shared = await exportShareZip(loaded.archive, reopened(loaded));
+  assert.deepEqual((await readZip(shared)).entries.map((e) => e.name).filter((n) => n.startsWith('files/')), ['files/courses/C/T/W/slides.pdf']);
+  assert.ok(!(await inside(shared, 'manifest.json')).includes('essay'));
+  assert.ok(!JSON.stringify(await decodeSharePayload(await encodeSharePayload(loaded.archive))).includes('essay'));
+});
+
+test('damage in an archive without checksums, or in an index, survives another export', async () => {
+  const hurt = await importFile(await packOld('slides.pdf'));
+  assert.equal(hurt.integrity.damaged.length, 1);
+  const again = await exportZip(hurt.archive, reopened(hurt), { integrity: hurt.integrity });
+  assert.match(await inside(again, 'REPORT.txt'), /DAMAGED IN THIS COPY \(1\)/);
+  assert.deepEqual((await importFile(new File([again], 'x.zip'))).integrity.damaged.map((d) => d.path), ['courses/C/T/W/slides.pdf']);
+
+  const { entries } = await readZip(zip);
+  const list = [];
+  for (const e of entries) list.push({ name: e.name, blob: await e.blob(), crc32: e.name === 'manifest.json' ? 1 : e.crc32 });
+  const spare = await importFile(new File([writeZip(list)], 'x.zip'));
+  const packed = await exportZip(spare.archive, reopened(spare), { integrity: spare.integrity });
+  assert.deepEqual((await importFile(new File([packed], 'y.zip'))).integrity.complete, false);
+});
+
+test('the copy for sharing says when Google did not give the whole class', async () => {
+  const shared = await exportShareZip(first.archive, blobs(first.files));
+  assert.match(await inside(shared, 'REPORT.txt'), /LISTS THAT GOOGLE DID NOT RETURN IN FULL[\s\S]*Announcements in “היסטוריה”/);
+});
+
+test('flat archives from strangers are cleaned too', async () => {
+  const flat = { courses: [{ id: 'c', name: 'C' }], topics: [], materials: [{ id: 'm', course_id: 'c', title: 'M' }], attachments: [{ id: 'a', material_id: 'm', filename: 9, local_path: '../../evil.txt' }] };
+  const loaded = await importFile(new File([JSON.stringify(flat)], 'x.json'));
+  assert.deepEqual(only(loaded.archive).local_path, 'evil.txt');
+  assert.equal(only(loaded.archive).filename, '9');
+});
+
+test('a file that always ends in an error is given up on, not repeated forever', async () => {
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (_, { headers }) => {
+    calls += 1;
+    assert.ok(calls < 100, 'still trying');
+    if (headers.Range) return reply({}, 416);
+    let sent = false;
+    return new Response(new ReadableStream({ pull(c) { if (sent) c.error(new TypeError('dropped')); else { sent = true; c.enqueue(new Uint8Array(10)); } } }));
+  };
+  try {
+    await assert.rejects(googleFetch({ getToken: async () => 't', sleep: async () => {} }, 'https://www.googleapis.com/f', { responseType: 'blob' }));
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('one refused rubric does not hide the others', async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `w${i}`);
+  const read = async (refusedIds) => {
+    const { archive } = await run(tiny([], (url) => {
+      if (url.pathname.endsWith('/courseWork')) return reply({ courseWork: ids.map((id) => ({ id, title: id, workType: 'ASSIGNMENT' })) });
+      const id = /courseWork\/(w\d+)\/rubrics/.exec(url.pathname)?.[1];
+      if (!id) return null;
+      return refusedIds.includes(id) ? refuse(403, 'PERMISSION_DENIED') : reply({ rubrics: [{ id: `r-${id}`, criteria: [] }] });
+    }));
+    const kept = archive.graph.courses[0].topics[0].materials.filter((m) => m.rubric).length;
+    return [kept, archive.report.lists.find((l) => l.list === 'Rubrics').state, archive.report.complete];
+  };
+  assert.deepEqual(await read(['w0']), [11, 'partial', false]);
+  assert.deepEqual(await read(['w7']), [11, 'partial', false]);
+  assert.deepEqual(await read(ids), [0, 'not_asked', true]);
+  assert.deepEqual(await read([]), [12, 'complete', true]);
+});
+
+test('when Classroom does not name the person, Drive does, and nobody else gets in', async () => {
+  const real = globalThis.fetch;
+  const session = new GoogleSession('client', ['a']);
+  let who = 'p1';
+  let token = 0;
+  session.tokenClient = { requestAccessToken: () => { token += 1; setTimeout(() => session.settle({ access_token: `t${token}`, expires_in: 3600 }), 1); } };
+  globalThis.fetch = async (url) => (String(url).includes('/drive/v3/about') && who ? reply({ user: { permissionId: who, emailAddress: 'a@example.com' } }) : reply({}, 403));
+  try {
+    await session.signIn();
+    assert.equal(session.account, 'a@example.com');
+    session.dropToken('t1');
+    assert.equal(await session.getToken(), 't2');
+    session.dropToken('t2');
+    who = 'p2';
+    await assert.rejects(session.getToken(), /different Google account/);
+    who = null;
+    await session.signIn();
+    session.expiresAt = 0;
+    await assert.rejects(session.getToken(), /does not say whose account/);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('a cut .zip with long size records gives back what came before the cut', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify(oldArchive()));
+  const parts = [];
+  for (const [name, data] of [['manifest.json', bytes], ['files/courses/C/T/W/my essay.docx', new TextEncoder().encode('abc')], ['files/courses/C/T/W/slides.pdf', new Uint8Array(500)]]) {
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true); head.setUint16(6, 0x0808, true); head.setUint16(26, new TextEncoder().encode(name).length, true);
+    const tail = new DataView(new ArrayBuffer(24));
+    tail.setUint32(0, 0x08074b50, true); tail.setUint32(4, crc32(data), true); tail.setBigUint64(8, BigInt(data.length), true); tail.setBigUint64(16, BigInt(data.length), true);
+    parts.push(head, name, data, tail);
+  }
+  const loaded = await importFile(new File([new Blob(parts).slice(0, -60)], 'x.zip'));
+  assert.deepEqual([loaded.integrity.ok, loaded.integrity.truncated], [1, true]);
 });

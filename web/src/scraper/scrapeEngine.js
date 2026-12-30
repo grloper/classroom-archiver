@@ -114,6 +114,7 @@ async function readCourse({ session, course, me, signal, cache, entities, google
       outcome = await readList(fn, signal);
       // Google may keep rubrics to teachers. That is its answer, not a failure of ours.
       if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
+      if (outcome.code === 'rubrics_some') outcome.state = 'partial';
       if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
       else warn(`${list} in “${course.name || course.id}”: ${outcome.state === 'failed' ? 'could not be read' : `only ${outcome.count} could be read`}. ${outcome.reason}`);
     }

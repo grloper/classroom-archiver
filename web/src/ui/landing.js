@@ -42,7 +42,7 @@ export function renderLanding(handlers) {
   const features = el('div', { class: 'feature-grid' }, [
     feature('archive', 'Everything in one place', 'Courses, topics, assignments, announcements, and attachments — organized and searchable.'),
     feature('download', 'Download & keep', 'Package a whole classroom into a single .zip with the files included. Yours forever.'),
-    feature('share', 'Share with anyone', 'Send a link or the .zip. They open it here — no account, no install, no setup.')
+    feature('share', 'Share with anyone', 'Send a link or a copy made for sharing. They open it here — no account, no install, no setup.')
   ]);
 
   return el('div', { class: 'landing' }, [

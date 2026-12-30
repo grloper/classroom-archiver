@@ -44,6 +44,11 @@ export const REASONS = {
     'Google does not show the rubrics of this class to this account.',
     'Open the assignment in Classroom to see its rubric.'
   ),
+  rubrics_some: entry(
+    'rubrics_some',
+    'Google refused the rubrics of some assignments to this account.',
+    'Open those assignments in Classroom to see their rubrics.'
+  ),
   linked_file: entry(
     'linked_file',
     'This link points to a file on another website, and that website did not let the app read it. Only the address is saved.',

@@ -113,29 +113,35 @@ export function listAnnouncements(session, courseId, { teaching = false, ...opts
 
 /**
  * Rubrics of the given assignments, as [{ courseWorkId, rubric }]. Google has
- * no list for a whole course, so each assignment is asked for on its own. An
- * account that may not read them is refused at the first one.
+ * no list for a whole course, so each assignment is asked for on its own. When
+ * the first few are all refused, this account may not see rubrics here at all;
+ * otherwise every assignment is asked, and the refused ones are counted.
  */
 export async function listRubrics(session, courseId, courseWorkIds, { signal } = {}) {
   const found = new Map();
-  const queue = [...courseWorkIds];
+  const refused = [];
   let failure = null;
-  const result = () => courseWorkIds.flatMap((id) => (found.get(id) || []).map((rubric) => ({ courseWorkId: id, rubric })));
-  const worker = async () => {
-    while (queue.length && !failure) {
-      const id = queue.shift();
-      try {
-        found.set(id, await listAll(session, `/courses/${courseId}/courseWork/${id}/rubrics`, 'rubrics', {}, { delayMs: 0, signal }));
-      } catch (err) {
-        if (err.status === 404) continue; // The assignment was deleted meanwhile.
-        if (!found.size && ['not_allowed', 'other'].includes(explain(err).code)) err.code = 'rubrics_refused';
-        failure ||= err;
-      }
+  const ask = async (id) => {
+    try {
+      found.set(id, await listAll(session, `/courses/${courseId}/courseWork/${id}/rubrics`, 'rubrics', {}, { delayMs: 0, signal }));
+    } catch (err) {
+      if (isAbort(err, signal)) throw err;
+      if (err.status === 404) return; // The assignment was deleted meanwhile.
+      if (['not_allowed', 'other'].includes(explain(err).code)) refused.push(id);
+      else failure ||= err;
     }
   };
+  const queue = [...courseWorkIds];
+  for (let i = 0; i < 3 && queue.length && !failure && !found.size; i += 1) await ask(queue.shift());
+  if (refused.length && !found.size && !failure) {
+    throw Object.assign(new Error('Google refused every rubric.'), { code: 'rubrics_refused' });
+  }
+  const worker = async () => { while (queue.length && !failure) await ask(queue.shift()); };
   await Promise.all([worker(), worker(), worker(), worker()]);
-  if (failure) throw Object.assign(failure, { partialItems: result() });
-  return result();
+  const items = courseWorkIds.flatMap((id) => (found.get(id) || []).map((rubric) => ({ courseWorkId: id, rubric })));
+  if (!failure && refused.length) failure = Object.assign(new Error(`Refused for ${refused.length} assignments.`), { code: 'rubrics_some' });
+  if (failure) throw Object.assign(failure, { partialItems: items });
+  return items;
 }
 
 /** All of the signed-in student's submissions in a course, in one list ("-" means every coursework). */
