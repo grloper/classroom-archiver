@@ -6,6 +6,8 @@ export function createCoursePicker({ onSelectionChange } = {}) {
   let isOpen = false;
   let isLoading = false;
   let searchQuery = '';
+  let problem = '';
+  let loadedOnce = false;
 
   const root = el('div', { class: 'course-picker' });
   const triggerBtn = el('button', { class: 'course-picker-trigger', onClick: toggleOpen });
@@ -68,8 +70,10 @@ export function createCoursePicker({ onSelectionChange } = {}) {
           'Loading courses...'
         ])
       ]);
+    } else if (problem) {
+      mount(triggerBtn, problem);
     } else if (courses.length === 0) {
-      mount(triggerBtn, 'Sign in to see courses');
+      mount(triggerBtn, loadedOnce ? 'Google returned no courses for this account' : 'Sign in to see courses');
     } else if (selectedIds.size === 0) {
       mount(triggerBtn, `All courses (${courses.length})`);
     } else {
@@ -160,11 +164,19 @@ export function createCoursePicker({ onSelectionChange } = {}) {
     root,
     setCourses: (c) => {
       courses = c || [];
+      problem = '';
+      loadedOnce = true;
       selectedIds.clear();
       isLoading = false;
       searchQuery = '';
       searchInput.value = '';
       renderList();
+      updateTrigger();
+    },
+    /** Say that the list failed. An empty list would look like "no courses". */
+    setProblem: (message) => {
+      isLoading = false;
+      problem = message;
       updateTrigger();
     },
     getSelectedIds: () => Array.from(selectedIds),

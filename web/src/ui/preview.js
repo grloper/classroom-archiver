@@ -1,4 +1,4 @@
-import { el, clear, icon } from '../util/dom.js';
+import { el, clear, icon, safeUrl } from '../util/dom.js';
 import { fileKind, providerLabel, bytesToSize } from '../util/format.js';
 import { triggerDownload } from '../archive/exporter.js';
 
@@ -8,13 +8,20 @@ import { triggerDownload } from '../archive/exporter.js';
  * archive) open their source URL in a new tab.
  */
 export function openAttachment(loaded, att) {
-  const url = att.local_path ? loaded.resolve(att.local_path) : null;
+  const kind = fileKind(att.mime_type, att.filename);
+  const url = att.local_path ? loaded.resolve(att.local_path, viewType(kind, att)) : null;
 
   // No local file: fall back to the source link.
   if (!url) {
-    const link = att.source_url || att.download_url;
-    if (link) {
+    const link = safeUrl(att.source_url) || safeUrl(att.download_url);
+    if (link && att.status !== 'failed' && !att.local_path) {
       window.open(link, '_blank', 'noopener');
+    } else if (att.local_path || att.reason) {
+      openModal(att, el('div', { class: 'preview-fallback' }, [
+        icon('info', { size: 32 }),
+        el('p', {}, att.local_path ? 'This file is missing from the archive that you opened.' : att.reason),
+        att.help && !att.local_path ? el('p', { class: 'small' }, att.help) : null
+      ]));
     } else {
       openModal(att, el('div', { class: 'preview-fallback' }, [
         icon('info', { size: 32 }),
@@ -24,7 +31,6 @@ export function openAttachment(loaded, att) {
     return;
   }
 
-  const kind = fileKind(att.mime_type, att.filename);
   let body;
   if (kind === 'image') {
     body = el('img', { src: url, alt: att.filename });
@@ -42,12 +48,25 @@ export function openAttachment(loaded, att) {
       el('p', { class: 'muted' }, `${providerLabel(att.provider)} · ${bytesToSize(att.bytes || (blob && blob.size))}`),
       el('button', {
         class: 'btn primary', style: { marginTop: '12px' },
-        onClick: () => blob && triggerDownload(blob, att.filename)
+        onClick: () => blob && triggerDownload(blob, saveName(att))
       }, [icon('download', { size: 16 }), 'Download file'])
     ]);
   }
   openModal(att, body, loaded);
 }
+
+/**
+ * The type we let the browser show a file as. An attachment must never run as a
+ * web page inside this app, so web pages open as plain text.
+ */
+function viewType(kind, att) {
+  if (kind === 'pdf') return 'application/pdf';
+  if (kind === 'text') return 'text/plain;charset=utf-8';
+  if (kind === 'image' && /\.svg$/i.test(att.filename || '')) return 'image/svg+xml';
+  return /html|xml|script/i.test(att.mime_type || '') ? 'application/octet-stream' : att.mime_type || '';
+}
+
+const saveName = (att) => att.filename.replace(/^\[My Submission\]\s*/, '');
 
 function openModal(att, body, loaded) {
   const overlay = el('div', { class: 'modal-overlay' });
@@ -66,12 +85,20 @@ function openModal(att, body, loaded) {
   const blob = loaded && att.local_path ? loaded.fileBlob(att.local_path) : null;
   if (blob) {
     actions.push(el('button', {
-      class: 'btn sm', onClick: () => triggerDownload(blob, att.filename)
+      class: 'btn sm', onClick: () => triggerDownload(blob, saveName(att))
     }, [icon('download', { size: 15 }), 'Download']));
+    // Other copies of the same document, such as the editable Word file.
+    for (const copy of (att.downloaded_files || []).slice(1)) {
+      const other = copy.label !== 'shortcut' && loaded.fileBlob(copy.local_path);
+      if (other) {
+        actions.push(el('button', { class: 'btn sm', onClick: () => triggerDownload(other, copy.filename) },
+          [icon('download', { size: 15 }), copy.label.toUpperCase()]));
+      }
+    }
   }
-  if (att.source_url) {
+  if (safeUrl(att.source_url)) {
     actions.push(el('a', {
-      class: 'btn sm', href: att.source_url, target: '_blank', rel: 'noopener'
+      class: 'btn sm', href: safeUrl(att.source_url), target: '_blank', rel: 'noopener'
     }, [icon('external', { size: 15 }), 'Source']));
   }
   actions.push(el('button', { class: 'icon-btn', onClick: close, title: 'Close' }, icon('x', { size: 18 })));
@@ -79,7 +106,7 @@ function openModal(att, body, loaded) {
   const modal = el('div', { class: 'modal' }, [
     el('div', { class: 'modal-head' }, [
       icon(fileKind(att.mime_type, att.filename) === 'image' ? 'image' : 'file', { size: 18 }),
-      el('div', { class: 'm-title' }, att.filename),
+      el('div', { class: 'm-title', dir: 'auto' }, att.filename),
       ...actions
     ]),
     el('div', { class: 'modal-body' }, body)

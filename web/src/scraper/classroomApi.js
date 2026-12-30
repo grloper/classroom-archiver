@@ -1,8 +1,12 @@
 /**
- * Google Classroom REST client (browser). Uses the exact endpoints, states and
- * response keys as the Node engine's apiCrawler so both produce equivalent data.
+ * Google Classroom REST client (browser).
+ *
+ * A list that could not be read is never reported as an empty list:
+ * `readList` always says whether it is complete, partly read or failed, how
+ * many entries arrived, and why it stopped.
  */
-import { googleFetch, sleep } from './googleFetch.js';
+import { googleFetch, isAbort, sleep } from './googleFetch.js';
+import { explain } from './reasons.js';
 
 const BASE = 'https://classroom.googleapis.com/v1';
 
@@ -16,33 +20,71 @@ function buildUrl(path, params = {}) {
   return url.toString();
 }
 
-/** Fetch all pages of a list endpoint and concatenate `key`. */
+// Assignments carry a topicId too, so each list names its own identifier.
+const ID_FIELD = { topic: 'topicId', teachers: 'userId' };
+
+/**
+ * Fetch every page and concatenate `key`. An entry that moves between pages
+ * while we read is kept once. If a page fails for good, the error carries what
+ * did arrive as `partialItems`.
+ */
 async function listAll(session, path, key, params = {}, { delayMs = 120, signal } = {}) {
-  const items = [];
+  const wait = session.sleep || sleep;
+  const items = new Map();
+  // Distinct raw entries, counted apart from the merge above, so that the report
+  // compares two independent numbers.
+  const received = new Set();
+  const seenTokens = new Set();
+  const result = () => Object.assign([...items.values()], { received: received.size });
+  let restarted = false;
   let pageToken;
-  do {
-    if (delayMs) await sleep(delayMs);
-    const data = await googleFetch(session, buildUrl(path, { ...params, pageToken, pageSize: params.pageSize || 100 }), {
-      signal
-    });
-    if (Array.isArray(data?.[key])) items.push(...data[key]);
+  for (;;) {
+    if (delayMs) await wait(delayMs, signal);
+    let data;
+    try {
+      data = await googleFetch(session, buildUrl(path, { ...params, pageToken, pageSize: 100 }), { signal });
+      if (pageToken && seenTokens.has(pageToken)) throw new Error('Google kept returning the same page.');
+    } catch (err) {
+      if (pageToken && err.status === 400 && !restarted) { // The page token expired: read the list again.
+        restarted = true;
+        seenTokens.clear();
+        pageToken = undefined;
+        continue;
+      }
+      err.partialItems = result();
+      throw err;
+    }
+    for (const item of data?.[key] || []) {
+      const id = item[ID_FIELD[key] || 'id'] ?? JSON.stringify(item);
+      if (!items.has(id)) items.set(id, item);
+      received.add(JSON.stringify(item));
+    }
+    if (pageToken) seenTokens.add(pageToken);
     pageToken = data?.nextPageToken;
-  } while (pageToken);
-  return items;
+    if (!pageToken) break;
+  }
+  return result();
 }
 
-/** Run a list call but treat permission/404 gaps as "empty" instead of fatal. */
-async function safeList(label, fn, onWarn) {
+/** Run a list and describe the outcome. Only the user pressing Stop is thrown. */
+export async function readList(fn, signal) {
   try {
-    return await fn();
+    const items = await fn();
+    return { items, state: 'complete', count: items.length, received: items.received ?? items.length };
   } catch (err) {
-    onWarn?.(`Skipped ${label}: ${err.message}`);
-    return [];
+    if (isAbort(err, signal)) throw err;
+    const items = err.partialItems || [];
+    const why = explain(err);
+    return { items, state: items.length ? 'partial' : 'failed', count: items.length, received: items.received ?? items.length, ...why };
   }
 }
 
 export function listCourses(session, courseStates, opts) {
   return listAll(session, '/courses', 'courses', { courseStates }, opts);
+}
+
+export function getMe(session, { signal } = {}) {
+  return googleFetch(session, buildUrl('/userProfiles/me'), { signal });
 }
 
 export function listTeachers(session, courseId, opts) {
@@ -53,38 +95,23 @@ export function listTopics(session, courseId, opts) {
   return listAll(session, `/courses/${courseId}/topics`, 'topic', {}, opts);
 }
 
-export function listCourseWork(session, courseId, opts) {
-  return listAll(session, `/courses/${courseId}/courseWork`, 'courseWork', { courseWorkStates: ['PUBLISHED'] }, opts);
+// Students may only ask for PUBLISHED; teachers also get their own drafts.
+const states = (teaching) => (teaching ? ['PUBLISHED', 'DRAFT'] : ['PUBLISHED']);
+
+export function listCourseWork(session, courseId, { teaching = false, ...opts } = {}) {
+  return listAll(session, `/courses/${courseId}/courseWork`, 'courseWork', { courseWorkStates: states(teaching) }, opts);
 }
 
-export function listCourseWorkMaterials(session, courseId, opts) {
-  return listAll(
-    session,
-    `/courses/${courseId}/courseWorkMaterials`,
-    'courseWorkMaterial',
-    { courseWorkMaterialStates: ['PUBLISHED'] },
-    opts
-  );
+export function listCourseWorkMaterials(session, courseId, { teaching = false, ...opts } = {}) {
+  const params = { courseWorkMaterialStates: states(teaching) };
+  return listAll(session, `/courses/${courseId}/courseWorkMaterials`, 'courseWorkMaterial', params, opts);
 }
 
-export function listAnnouncements(session, courseId, opts) {
-  return listAll(
-    session,
-    `/courses/${courseId}/announcements`,
-    'announcements',
-    { announcementStates: ['PUBLISHED'] },
-    opts
-  );
+export function listAnnouncements(session, courseId, { teaching = false, ...opts } = {}) {
+  return listAll(session, `/courses/${courseId}/announcements`, 'announcements', { announcementStates: states(teaching) }, opts);
 }
 
-export function listStudentSubmissions(session, courseId, courseWorkId, opts) {
-  return listAll(
-    session,
-    `/courses/${courseId}/courseWork/${courseWorkId}/studentSubmissions`,
-    'studentSubmissions',
-    { userId: 'me' },
-    opts
-  );
+/** All of the signed-in student's submissions in a course, in one list ("-" means every coursework). */
+export function listMySubmissions(session, courseId, opts) {
+  return listAll(session, `/courses/${courseId}/courseWork/-/studentSubmissions`, 'studentSubmissions', { userId: 'me' }, opts);
 }
-
-export { safeList };

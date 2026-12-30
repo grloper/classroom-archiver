@@ -18,7 +18,8 @@ export function formatDueDate(dueDate, dueTime) {
   const hour = String(dueTime.hours || 0).padStart(2, '0');
   const minute = String(dueTime.minutes || 0).padStart(2, '0');
   const second = String(dueTime.seconds || 0).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}T${hour}:${minute}:${second}`;
+  // Classroom gives due times in UTC; without the Z they would show hours off.
+  return `${yyyy}-${mm}-${dd}T${hour}:${minute}:${second}Z`;
 }
 
 export function mapCourseWorkType(courseWork) {
@@ -54,103 +55,139 @@ export function normalizeTopic(courseId, topic, position = 0) {
   };
 }
 
-function normalizeDriveAttachment(materialId, driveFile) {
-  const file = driveFile.driveFile || driveFile;
-  const fileId = file.id || hash(file.alternateLink || file.title || materialId);
+const GOOGLE_FILE_HOST = /^(drive|docs|sheets|slides|script|jamboard|vids)\.google\.com$/;
+
+function parseUrl(url) {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+/** Drive id inside a Google Drive/Docs link. Links to other sites never count, whatever they look like. */
+export function extractDriveFileId(url) {
+  const u = typeof url === 'string' ? parseUrl(url) : null;
+  if (!u || !GOOGLE_FILE_HOST.test(u.hostname)) return null;
+  const inPath = u.pathname.match(/\/(?:d|folders)\/([\w-]{15,})(?:\/|$)/);
+  return inPath?.[1] || (/^[\w-]{15,}$/.test(u.searchParams.get('id') || '') ? u.searchParams.get('id') : null);
+}
+
+export function extractResourceKey(url) {
+  return (typeof url === 'string' && parseUrl(url)?.searchParams.get('resourcekey')) || null;
+}
+
+function attachment(materialId, provider, key, fields) {
   return {
-    id: `${materialId}:drive:${fileId}`,
+    id: `${materialId}:${provider}:${key}`,
     material_id: materialId,
-    filename: file.title || file.name || fileId,
-    mime_type: file.mimeType || '',
+    filename: fields.title || fields.url || provider,
+    title: fields.title || '',
+    mime_type: fields.mimeType || '',
     local_path: null,
-    download_url: null,
-    source_url: file.alternateLink || file.webViewLink || null,
-    provider: 'drive',
-    file_id: fileId,
-    raw: driveFile
+    download_url: provider === 'link' ? fields.url || null : null,
+    source_url: fields.url || null,
+    provider,
+    file_id: fields.fileId || null,
+    ...(fields.resourceKey ? { resource_key: fields.resourceKey } : {}),
+    raw: fields.raw
   };
 }
 
-export function extractDriveFileId(url) {
-  if (!url || typeof url !== 'string') return null;
-  const m1 = url.match(/\/(?:d|folders|file\/d|document\/d|presentation\/d|spreadsheets\/d)\/([a-zA-Z0-9_-]{15,})/);
-  if (m1) return m1[1];
-  const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
-  if (m2) return m2[1];
-  return null;
+function normalizeDriveAttachment(materialId, raw) {
+  const file = raw.driveFile || raw;
+  const url = file.alternateLink || file.webViewLink || null;
+  const fileId = file.id || extractDriveFileId(url);
+  return attachment(materialId, 'drive', fileId || hash(url || file.title || materialId), {
+    title: file.title || file.name || 'Drive file',
+    mimeType: file.mimeType,
+    url,
+    fileId,
+    resourceKey: file.resourceKey || extractResourceKey(url),
+    raw
+  });
 }
 
 function normalizeLinkAttachment(materialId, link) {
   const url = link.url || link.href || '';
   const fileId = extractDriveFileId(url);
   if (fileId) {
-    return normalizeDriveAttachment(materialId, {
-      id: fileId,
-      title: link.title || 'Drive File',
-      alternateLink: url
-    });
+    return normalizeDriveAttachment(materialId, { id: fileId, title: link.title || 'Drive File', alternateLink: url });
   }
-  return {
-    id: `${materialId}:link:${hash(url)}`,
-    material_id: materialId,
-    filename: link.title || url || 'link',
-    mime_type: 'text/uri-list',
-    local_path: null,
-    download_url: url,
-    source_url: url,
-    provider: 'link',
-    file_id: null,
-    raw: link
-  };
+  return attachment(materialId, 'link', hash(url), { title: link.title, mimeType: 'text/uri-list', url, raw: link });
 }
 
 function normalizeYoutubeAttachment(materialId, video) {
   const url = video.alternateLink || `https://www.youtube.com/watch?v=${video.id || ''}`;
-  return {
-    id: `${materialId}:youtube:${hash(url)}`,
-    material_id: materialId,
-    filename: video.title || video.id || 'youtube-video',
-    mime_type: 'application/vnd.youtube.video',
-    local_path: null,
-    download_url: null,
-    source_url: url,
-    provider: 'youtube',
-    file_id: video.id || null,
-    raw: video
-  };
+  return attachment(materialId, 'youtube', hash(url), {
+    title: video.title || video.id, mimeType: 'application/vnd.youtube.video', url, fileId: video.id, raw: video
+  });
 }
 
 function normalizeFormAttachment(materialId, form) {
   const url = form.formUrl || form.responseUrl || form.thumbnailUrl;
-  return {
-    id: `${materialId}:form:${hash(url || form.title || materialId)}`,
-    material_id: materialId,
-    filename: form.title || 'google-form',
-    mime_type: 'application/vnd.google-apps.form',
-    local_path: null,
-    download_url: null,
-    source_url: url || null,
-    provider: 'form',
-    file_id: null,
-    raw: form
-  };
+  return attachment(materialId, 'form', hash(url || form.title || materialId), {
+    title: form.title || 'google-form', mimeType: 'application/vnd.google-apps.form', url, raw: form
+  });
 }
 
-export function extractAttachments(materials = [], materialId) {
-  const attachments = [];
-  for (const material of materials || []) {
-    if (!material) continue;
-    if (material.driveFile) attachments.push(normalizeDriveAttachment(materialId, material.driveFile));
-    else if (material.link) attachments.push(normalizeLinkAttachment(materialId, material.link));
-    else if (material.youtubeVideo) attachments.push(normalizeYoutubeAttachment(materialId, material.youtubeVideo));
-    else if (material.form) attachments.push(normalizeFormAttachment(materialId, material.form));
-    else if (material.id || material.alternateLink || material.webViewLink) {
-      attachments.push(normalizeDriveAttachment(materialId, material));
-    } else if (material.url || material.href) {
-      attachments.push(normalizeLinkAttachment(materialId, material));
-    }
+/** Gemini Gems and NotebookLM notebooks: { id, title, url }, viewable online only. */
+function normalizeOnlineTool(materialId, provider, tool) {
+  return attachment(materialId, provider, tool.id || hash(tool.url || tool.title || materialId), {
+    title: tool.title || provider, url: tool.url, raw: tool
+  });
+}
+
+/** Something Google added after this was written. Keep everything it said, and say so. */
+function normalizeUnknown(materialId, raw) {
+  const text = JSON.stringify(raw);
+  const url = text.match(/"(https:\/\/[^"\\]+)"/)?.[1];
+  const inner = Object.values(raw || {}).find((v) => v && typeof v === 'object') || {};
+  return attachment(materialId, 'unknown', hash(text), {
+    title: inner.title || inner.name || Object.keys(raw || {})[0] || 'Unknown attachment', url, raw
+  });
+}
+
+function normalizeAttachment(materialId, material) {
+  if (material?.driveFile) return normalizeDriveAttachment(materialId, material.driveFile);
+  if (material?.link) return normalizeLinkAttachment(materialId, material.link);
+  // Classroom spells it youtubeVideo in teacher materials and youTubeVideo in submissions.
+  const video = material?.youtubeVideo || material?.youTubeVideo;
+  if (video) return normalizeYoutubeAttachment(materialId, video);
+  if (material?.form) return normalizeFormAttachment(materialId, material.form);
+  if (material?.gem) return normalizeOnlineTool(materialId, 'gem', material.gem);
+  if (material?.notebook) return normalizeOnlineTool(materialId, 'notebook', material.notebook);
+  if (material?.alternateLink || material?.webViewLink || (material?.id && material?.title)) {
+    return normalizeDriveAttachment(materialId, material);
   }
-  return attachments;
+  if (material?.url || material?.href) return normalizeLinkAttachment(materialId, material);
+  return normalizeUnknown(materialId, material);
+}
+
+/** One attachment for every entry Google returned, in Google's order. */
+export function extractAttachments(materials = [], materialId) {
+  return (materials || []).map((material) => normalizeAttachment(materialId, material));
+}
+
+/** When the item appeared to the class. */
+const shownAt = (item) => item.scheduledTime || item.creationTime || null;
+
+const common = (item) => ({
+  created_at: shownAt(item),
+  updated_at: item.updateTime || null,
+  ...(item.state && item.state !== 'PUBLISHED' ? { state: item.state } : {})
+});
+
+/** The student's own work on an item: answer, grade and status, as text. */
+export function describeSubmission(sub) {
+  return {
+    state: sub.state || null,
+    late: Boolean(sub.late),
+    grade: sub.assignedGrade ?? null,
+    answer: sub.shortAnswerSubmission?.answer ?? sub.multipleChoiceSubmission?.answer ?? null,
+    updated_at: sub.updateTime || null,
+    raw: sub
+  };
 }
 
 export function normalizeCourseWork(courseId, courseWork, submissions = []) {
@@ -159,13 +196,8 @@ export function normalizeCourseWork(courseId, courseWork, submissions = []) {
 
   for (const sub of submissions || []) {
     const subAttachments = sub.assignmentSubmission?.attachments || [];
-    for (const a of subAttachments) {
-      const extracted = extractAttachments([a], id);
-      extracted.forEach((att) => {
-        att.filename = `[My Submission] ${att.filename}`;
-        att.is_submission = true;
-        attachments.push(att);
-      });
+    for (const att of extractAttachments(subAttachments, `${id}:mine`)) {
+      attachments.push({ ...att, material_id: id, filename: `[My Submission] ${att.filename}`, is_submission: true });
     }
   }
 
@@ -179,6 +211,10 @@ export function normalizeCourseWork(courseId, courseWork, submissions = []) {
     due_date: formatDueDate(courseWork.dueDate, courseWork.dueTime),
     local_path: null,
     source_url: courseWork.alternateLink || null,
+    ...common(courseWork),
+    ...(courseWork.maxPoints != null ? { max_points: courseWork.maxPoints } : {}),
+    ...(courseWork.multipleChoiceQuestion?.choices ? { choices: courseWork.multipleChoiceQuestion.choices } : {}),
+    ...(submissions?.length ? { submissions: submissions.map(describeSubmission) } : {}),
     raw: courseWork,
     attachments
   };
@@ -196,6 +232,7 @@ export function normalizeCourseWorkMaterial(courseId, material) {
     due_date: null,
     local_path: null,
     source_url: material.alternateLink || null,
+    ...common(material),
     raw: material,
     attachments: extractAttachments(material.materials, id)
   };
@@ -207,12 +244,13 @@ export function normalizeAnnouncement(courseId, announcement) {
     id,
     course_id: courseId,
     topic_id: null,
-    title: announcement.text?.split('\n')[0]?.slice(0, 120) || 'Announcement',
+    title: [...(announcement.text?.split('\n')[0] || '')].slice(0, 120).join('') || 'Announcement',
     description: announcement.text || '',
     type: 'announcement',
     due_date: null,
     local_path: null,
     source_url: announcement.alternateLink || null,
+    ...common(announcement),
     raw: announcement,
     attachments: extractAttachments(announcement.materials, id)
   };

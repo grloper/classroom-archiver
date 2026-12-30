@@ -1,0 +1,93 @@
+import { el, icon, safeUrl } from '../util/dom.js';
+import { summarize } from '../archive/report.js';
+
+const GROUPS = [
+  ['failed', 'Not saved', 'danger'],
+  ['partial', 'Partly saved', 'warning'],
+  ['not_asked', 'Not downloaded', 'warning'],
+  ['pending', 'Not downloaded', 'warning'],
+  ['link_only', 'Saved as a link', 'muted']
+];
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The honest summary shown when an archive is made and whenever one is opened:
+ * what Google returned, what is here, and every item that is not, with why and
+ * what to do.
+ */
+export function renderReport(archive, { integrity = null, open = false } = {}) {
+  const { report, graph } = archive;
+  const { totals, problems } = summarize(graph);
+  const badLists = (report?.lists || []).filter((l) => l.state === 'failed' || l.state === 'partial');
+  const broken = integrity ? integrity.missing.length + integrity.damaged.length : 0;
+  if (!report && !broken && !integrity?.truncated) return null; // Older archives carry no report.
+
+  const lost = totals.failed + totals.partial + badLists.length + broken;
+  const good = !lost && !integrity?.truncated && report?.counts_match !== false && !totals.not_asked;
+  const headline = good
+    ? 'Everything Google returned is in this archive'
+    : lost
+      ? `${plural(lost, 'thing needs', 'things need')} your attention`
+      : 'This archive is not complete';
+
+  const numbers = report?.from_google
+    ? `${plural(report.in_archive.items, 'item')} and ${plural(report.in_archive.attachments, 'attachment')}` +
+      (report.counts_match ? ', the same numbers Google returned.' : `. Google returned ${report.from_google.items} and ${report.from_google.attachments}: please run the archive again.`)
+    : '';
+  const states = [
+    [totals.complete + totals.folder, 'saved'], [totals.partial, 'partly saved'], [totals.link_only, 'kept as links'],
+    [totals.failed, 'not saved'], [totals.not_asked + totals.pending, 'not downloaded']
+  ].filter(([n]) => n).map(([n, label]) => `${n} ${label}`).join(' · ');
+
+  const sections = [];
+  if (integrity?.truncated) sections.push(note('This .zip was cut short, probably by an interrupted download or copy. Everything before the cut is here.'));
+  if (integrity?.damaged.length) sections.push(group(`Damaged in this .zip (${integrity.damaged.length})`, 'danger', integrity.damaged.map((d) => ({ name: d.path, reason: d.reason, help: 'Use another copy of the .zip.' })), true));
+  if (integrity?.missing.length) sections.push(group(`Missing from this .zip (${integrity.missing.length})`, 'danger', integrity.missing.map((d) => ({ name: d.path, reason: d.reason, help: 'Use another copy of the .zip.' })), true));
+  if (badLists.length) {
+    sections.push(group(`Lists Google did not return in full (${badLists.length})`, 'danger', badLists.map((l) => ({
+      name: `${l.list} in “${l.course}”`,
+      reason: `${l.state === 'failed' ? 'Nothing was read.' : `Only ${l.count} were read.`} ${l.reason}`,
+      help: l.help
+    })), true));
+  }
+  for (const [state, label, tone] of GROUPS) {
+    const list = problems.filter((p) => p.state === state);
+    if (list.length) {
+      sections.push(group(`${label} (${list.length})`, tone, list.map((p) => ({ ...p, where: [p.course, p.topic, p.item].join(' › ') })), state === 'failed'));
+    }
+  }
+  if (report?.google_limits?.length) {
+    sections.push(el('details', { class: 'report-group' }, [
+      el('summary', {}, 'What Google gives to no app'),
+      el('ul', { class: 'report-list' }, report.google_limits.map((l) => el('li', {}, l)))
+    ]));
+  }
+
+  return el('details', { class: `report ${good ? 'good' : 'warn'}`, open: open || (!good && lost > 0) }, [
+    el('summary', { class: 'report-head' }, [
+      icon(good ? 'check' : 'info', { size: 20 }),
+      el('div', {}, [
+        el('div', { class: 'report-title' }, headline),
+        el('div', { class: 'small' }, [numbers, states].filter(Boolean).join(' ')),
+        integrity?.ok && !broken ? el('div', { class: 'small' }, `${plural(integrity.ok, 'file')} checked in this .zip${integrity.unchecked ? '' : ', all identical to what was downloaded'}.`) : null
+      ])
+    ]),
+    el('div', { class: 'report-body' }, sections)
+  ]);
+}
+
+const note = (text) => el('p', { class: 'report-note' }, text);
+
+function group(title, tone, rows, open = false) {
+  return el('details', { class: `report-group ${tone}`, open }, [
+    el('summary', {}, title),
+    el('ul', { class: 'report-list' }, rows.map((row) => el('li', {}, [
+      el('div', { class: 'report-name', dir: 'auto' }, row.name),
+      row.where ? el('div', { class: 'small muted', dir: 'auto' }, row.where) : null,
+      row.reason ? el('div', { class: 'small' }, row.reason) : null,
+      row.help ? el('div', { class: 'small muted' }, row.help) : null,
+      safeUrl(row.url) ? el('a', { class: 'small', href: safeUrl(row.url), target: '_blank', rel: 'noopener noreferrer' }, 'Open it at Google') : null
+    ])))
+  ]);
+}

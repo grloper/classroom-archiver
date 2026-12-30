@@ -5,8 +5,9 @@
  * Envelope:
  *   {
  *     format: 'classroom-archive',
- *     version: 1,
+ *     version: 2,
  *     meta:  { app, appVersion, generatedAt, source, account, counts },
+ *     report: { complete, from_google, in_archive, attachments, lists, … }   // version 2
  *     graph: { generated_at, courses: [ { …, topics: [ { …, materials: [ { …, attachments } ] } ] } ] }
  *   }
  *
@@ -14,22 +15,34 @@
  * (see src/storage/database.js#getCoursesGraph), so files from either tool load
  * in the same viewer with no conversion.
  */
+import { buildReport } from './report.js';
 import { encodeBase64Url, decodeBase64Url, compressString, decompressString, bytesToBase64Url, base64UrlToBytes } from '../util/base64.js';
 
 export const ARCHIVE_FORMAT = 'classroom-archive';
-export const ARCHIVE_VERSION = 1;
+/** 2 adds checksums, per-item states and the report. Version 1 files still open. */
+export const ARCHIVE_VERSION = 2;
 
-/** Build the nested courses graph from flat normalized entities. */
+/** Copy without the keys that are only bookkeeping for the scraper. */
+function omit(object, ...keys) {
+  const copy = { ...object };
+  for (const key of keys) delete copy[key];
+  return copy;
+}
+
+/** Plain code-unit order: the same on every computer, unlike localeCompare. */
+const compare = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+
+/**
+ * Build the nested courses graph from flat normalized entities. Every field an
+ * entity carries is kept, including `raw`, Google's own untouched answer.
+ */
 export function buildGraph({ courses = [], topics = [], materials = [], attachments = [] }, generatedAt) {
   const attachmentsByMaterial = new Map();
   for (const a of attachments) {
     const list = attachmentsByMaterial.get(a.material_id) || [];
     list.push({
-      id: a.id,
-      filename: a.filename,
+      ...omit(a, 'material_id', 'raw', 'ancestors'),
       local_path: a.local_path ?? null,
-      mime_type: a.mime_type,
-      provider: a.provider,
       file_id: a.file_id ?? null,
       source_url: a.source_url ?? null,
       download_url: a.download_url ?? null,
@@ -41,15 +54,16 @@ export function buildGraph({ courses = [], topics = [], materials = [], attachme
     attachmentsByMaterial.set(a.material_id, list);
   }
 
+  const topicKeys = new Set(topics.map((t) => `${t.course_id}\n${t.id}`));
   const materialsByTopic = new Map();
   for (const m of materials) {
-    const topicKey = m.topic_id || `${m.course_id}:uncategorized`;
+    // An item whose topic is unknown must still appear somewhere.
+    const known = m.topic_id && topicKeys.has(`${m.course_id}\n${m.topic_id}`);
+    const topicKey = `${m.course_id}\n${known ? m.topic_id : ''}`;
     const list = materialsByTopic.get(topicKey) || [];
     list.push({
-      id: m.id,
-      title: m.title,
+      ...omit(m, 'course_id', 'topic_id'),
       description: m.description || '',
-      type: m.type,
       due_date: m.due_date ?? null,
       source_url: m.source_url ?? null,
       local_path: m.local_path ?? null,
@@ -58,36 +72,32 @@ export function buildGraph({ courses = [], topics = [], materials = [], attachme
     materialsByTopic.set(topicKey, list);
   }
 
-  const topicsByCourse = new Map();
+  const topicsByCourse = new Map(courses.map((c) => [c.id, []]));
   for (const t of [...topics].sort((x, y) => (x.position || 0) - (y.position || 0))) {
-    const list = topicsByCourse.get(t.course_id) || [];
-    list.push({ id: t.id, title: t.title, materials: materialsByTopic.get(t.id) || [] });
-    topicsByCourse.set(t.course_id, list);
+    topicsByCourse.get(t.course_id)?.push({
+      ...omit(t, 'course_id', 'position'),
+      materials: materialsByTopic.get(`${t.course_id}\n${t.id}`) || []
+    });
   }
-
-  // Attach an "Uncategorized" bucket for materials with no topic.
-  for (const [topicKey, mats] of materialsByTopic.entries()) {
-    if (!topicKey.endsWith(':uncategorized')) continue;
-    const courseId = topicKey.replace(/:uncategorized$/, '');
-    const list = topicsByCourse.get(courseId) || [];
-    list.push({ id: topicKey, title: 'Uncategorized', materials: mats });
-    topicsByCourse.set(courseId, list);
+  // Items without a topic get a bucket of their own at the end.
+  for (const c of courses) {
+    const loose = materialsByTopic.get(`${c.id}\n`);
+    if (loose) topicsByCourse.get(c.id).push({ id: `${c.id}:uncategorized`, title: 'Uncategorized', synthetic: true, materials: loose });
   }
 
   return {
     generated_at: generatedAt || new Date().toISOString(),
     courses: [...courses]
-      .sort((x, y) => String(x.name).localeCompare(String(y.name)))
+      .sort((x, y) => compare(String(x.name).toLowerCase(), String(y.name).toLowerCase()) || compare(String(x.id), String(y.id)))
       .map((c) => ({
-        id: c.id,
-        name: c.name,
+        ...c,
         teacher: c.teacher || '',
         url: c.url || '',
         created_at: c.created_at ?? null,
         section: c.section || '',
         description: c.description || '',
         room: c.room || '',
-        topics: topicsByCourse.get(c.id) || []
+        topics: topicsByCourse.get(c.id)
       }))
   };
 }
@@ -96,6 +106,7 @@ export function buildGraph({ courses = [], topics = [], materials = [], attachme
 export function makeArchive(graph, meta = {}) {
   const counts = countGraph(graph);
   return {
+    ...(meta.report ? { report: meta.report } : {}),
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
     meta: {
@@ -109,6 +120,12 @@ export function makeArchive(graph, meta = {}) {
     },
     graph
   };
+}
+
+/** From a finished scrape to a complete archive: graph, report and envelope. */
+export function assembleArchive({ entities, lists, google }, meta = {}) {
+  const graph = buildGraph(entities, meta.generatedAt);
+  return makeArchive(graph, { ...meta, report: buildReport(graph, { lists, google }) });
 }
 
 function defaultTitle(graph) {
@@ -142,43 +159,37 @@ export function normalizeArchive(input, meta = {}) {
   throw new Error('Unrecognized archive shape. Expected a Classroom Archiver export or master_index.json.');
 }
 
-/** Defensive: guarantee the nested arrays exist so the viewer never crashes. */
+const withDefaults = (object, defaults) => {
+  const out = { ...object };
+  for (const [key, value] of Object.entries(defaults)) if (out[key] == null) out[key] = value;
+  return out;
+};
+
+/**
+ * Defensive: guarantee the fields the viewer reads. Only gaps are filled;
+ * whatever the file holds comes back exactly as it was written.
+ */
 export function sanitizeGraph(graph) {
+  const list = (value) => (Array.isArray(value) ? value.filter((v) => v && typeof v === 'object') : []);
   return {
+    ...graph,
     generated_at: graph.generated_at || new Date().toISOString(),
-    courses: (graph.courses || []).map((c) => ({
-      id: c.id,
-      name: c.name || c.id || 'Untitled course',
-      teacher: c.teacher || '',
-      url: c.url || '',
-      created_at: c.created_at ?? null,
-      section: c.section || '',
-      description: c.description || '',
-      room: c.room || '',
-      topics: (c.topics || []).map((t) => ({
-        id: t.id,
-        title: t.title || 'Untitled topic',
-        materials: (t.materials || []).map((m) => ({
-          id: m.id,
-          title: m.title || 'Untitled',
-          description: m.description || '',
-          type: m.type || 'material',
-          due_date: m.due_date ?? null,
-          source_url: m.source_url ?? null,
-          local_path: m.local_path ?? null,
-          attachments: (m.attachments || []).map((a) => ({
-            id: a.id,
-            filename: a.filename || 'attachment',
-            local_path: a.local_path ?? null,
-            mime_type: a.mime_type || '',
-            provider: a.provider || 'link',
-            file_id: a.file_id ?? null,
-            source_url: a.source_url ?? a.download_url ?? a.url ?? null,
-            download_url: a.download_url ?? a.source_url ?? a.url ?? null,
-            status: a.status ?? 'pending',
-            bytes: a.bytes ?? null,
-            skipped_reason: a.skipped_reason ?? null,
-            downloaded_files: a.downloaded_files || []
+    courses: list(graph.courses).map((c) => ({
+      ...withDefaults(c, {
+        name: c.id || 'Untitled course', teacher: '', url: '', created_at: null, section: '', description: '', room: ''
+      }),
+      topics: list(c.topics).map((t) => ({
+        ...withDefaults(t, { title: 'Untitled topic' }),
+        materials: list(t.materials).map((m) => ({
+          ...withDefaults(m, {
+            title: 'Untitled', description: '', type: 'material', due_date: null, source_url: null, local_path: null
+          }),
+          attachments: list(m.attachments).map((a) => ({
+            ...withDefaults(a, {
+              filename: 'attachment', local_path: null, mime_type: '', provider: 'link', file_id: null,
+              source_url: a.url ?? null, download_url: null, status: 'pending', bytes: null, skipped_reason: null
+            }),
+            downloaded_files: list(a.downloaded_files)
           }))
         }))
       }))
@@ -199,7 +210,7 @@ export function countGraph(graph) {
         materials += 1;
         for (const a of m.attachments || []) {
           attachments += 1;
-          if (a.local_path) files += 1;
+          files += (a.downloaded_files || []).filter((f) => f.label !== 'shortcut').length || (a.local_path ? 1 : 0);
           bytes += Number(a.bytes) || 0;
         }
       }
@@ -269,20 +280,21 @@ export function makeShareable(archive) {
       delete t.raw;
       for (const m of t.materials) {
         delete m.raw;
+        delete m.submissions; // Grades and answers are nobody else's business.
         m.local_path = null;
-        for (const a of m.attachments) {
-          delete a.raw;
-          a.local_path = null;
-          a.status = a.status === 'complete' ? 'reference' : a.status;
-          a.downloaded_files = [];
-        }
+        m.attachments = m.attachments.map((a) => ({
+          ...omit(a, 'raw', 'sha256', 'detail', 'help', 'reason', 'code', 'retryable', 'modified_at', 'google_type'),
+          local_path: null,
+          status: ['complete', 'partial'].includes(a.status) ? 'reference' : a.status,
+          downloaded_files: []
+        }));
       }
     }
   }
   return {
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
-    meta: { ...archive.meta, shared: true },
+    meta: { ...archive.meta, account: null, shared: true },
     graph
   };
 }

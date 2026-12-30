@@ -8,7 +8,7 @@ import { renderViewer } from './viewer.js';
 import { importFile, importFromUrl, importFromShareData } from '../archive/importer.js';
 import { exportZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
 
-const state = { loaded: null };
+const state = { loaded: null, busy: false };
 let appRoot;
 let contentRoot;
 
@@ -17,6 +17,10 @@ export function startApp(rootEl) {
   initTheme();
   mount(appRoot, [renderTopbar(), (contentRoot = el('div', { class: 'content' }))]);
   window.addEventListener('hashchange', route);
+  // A fresh archive lives only in this tab until it is saved.
+  window.addEventListener('beforeunload', (e) => {
+    if (state.busy || (state.loaded?.fresh && !state.loaded.exported)) e.preventDefault();
+  });
   route();
 }
 
@@ -74,7 +78,10 @@ async function route() {
 
   if (path === '/scrape') {
     setLoaded(null);
-    return show(renderScraper({ onComplete: (loaded) => { setLoaded(loaded); navigate('#/view'); } }));
+    return show(renderScraper({
+      onComplete: (loaded) => { setLoaded(loaded); navigate('#/view'); },
+      onBusy: (busy) => { state.busy = busy; }
+    }));
   }
 
   if (path === '/demo') {
@@ -86,7 +93,7 @@ async function route() {
       return loadInto(() => importFromShareData(params.get('data')), 'Opening shared archive…');
     }
     if (params.get('src')) {
-      return loadInto(() => importFromUrl(params.get('src')), 'Loading archive…');
+      return loadInto((options) => importFromUrl(params.get('src'), options), 'Loading archive…');
     }
     if (state.loaded) return show(renderViewer(state.loaded));
   }
@@ -94,7 +101,7 @@ async function route() {
   // Landing / Import view if no active archive
   setLoaded(null);
   show(renderLanding({
-    onFile: (file) => loadInto(() => importFile(file), 'Opening archive…'),
+    onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
     onUrl: (url) => navigate(`#/view?src=${encodeURIComponent(url)}`),
     onDemo: () => navigate('#/demo'),
     onScrape: () => navigate('#/scrape')
@@ -102,9 +109,10 @@ async function route() {
 }
 
 async function loadInto(loader, message) {
-  show(loadingScreen(message));
+  const screen = loadingScreen(message);
+  show(screen);
   try {
-    const loaded = await loader();
+    const loaded = await loader({ onProgress: (p) => { screen.querySelector('h3').textContent = p.message; } });
     setLoaded(loaded);
     if (location.hash !== '#/view') {
       location.hash = '#/view';
@@ -116,7 +124,7 @@ async function loadInto(loader, message) {
     toast(err.message || 'Could not open that archive.', 'error', 6000);
     setLoaded(null);
     show(renderLanding({
-      onFile: (file) => loadInto(() => importFile(file), 'Opening archive…'),
+      onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
       onUrl: (url) => navigate(`#/view?src=${encodeURIComponent(url)}`),
       onDemo: () => navigate('#/demo'),
       onScrape: () => navigate('#/scrape')
@@ -165,12 +173,17 @@ function openExportMenu() {
       btn.disabled = true;
       mount(btn, [icon('spinner', { size: 16, class: 'spin' }), 'Packaging…']);
       try {
+        let problems = null;
         const blob = await exportZip(state.loaded.archive, loadedFilesForExport(), {
+          onProblems: (p) => { problems = p; },
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
         triggerDownload(blob, suggestFilename(state.loaded.archive, 'zip'));
         overlay.remove();
-        toast('Archive downloaded.', 'success');
+        state.loaded.exported = true;
+        const lost = problems ? problems.missing.length + problems.damaged.length : 0;
+        if (lost) toast(`Saved, but ${lost} files were already missing or damaged in the archive you opened. The report lists them.`, 'error', 9000);
+        else toast('Archive downloaded. Every file in it was checked.', 'success');
       } catch (err) {
         toast(err.message, 'error', 6000);
         btn.disabled = false;

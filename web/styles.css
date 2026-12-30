@@ -470,3 +470,30 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .url-fallback-toggle:hover { text-decoration: underline; }
 .url-fallback-content { max-height: 0; overflow: hidden; transition: max-height 0.3s ease; }
 .url-fallback-content.visible { max-height: 100px; margin-top: 12px; overflow: visible; }
+
+/* ---------- Archive report ---------- */
+.report { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); margin-bottom: 18px; }
+.report.good { border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+.report.warn { border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+.report-head { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; cursor: pointer; list-style: none; }
+.report-head::-webkit-details-marker { display: none; }
+.report-head > svg { flex-shrink: 0; margin-top: 2px; }
+.report.good .report-head > svg { color: var(--success); }
+.report.warn .report-head > svg { color: var(--warning); }
+.report-title { font-weight: 650; }
+.report-body { padding: 0 16px 14px; }
+.report-note { margin: 0 0 10px; font-size: 14px; }
+.report-group { border-top: 1px solid var(--border); padding: 10px 0; }
+.report-group > summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.report-group.danger > summary { color: var(--danger); }
+.report-group.warning > summary { color: var(--warning); }
+.report-list { margin: 8px 0 0; padding-inline-start: 20px; max-height: 340px; overflow: auto; }
+.report-list li { margin-bottom: 10px; font-size: 14px; overflow-wrap: anywhere; }
+.report-name { font-weight: 600; }
+.attach.failed { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.attach.failed .attach-ic { background: var(--danger-soft); color: var(--danger); }
+.attach.partial .attach-ic { background: var(--warning-soft); color: var(--warning); }
+.attach.failed .attach-sub { color: var(--danger); }
+.submission { margin-top: 10px; padding: 8px 12px; border-inline-start: 3px solid var(--primary); background: var(--bg-sunken); border-radius: var(--radius-sm); }
+.material-choices { margin: 8px 0 0; padding-inline-start: 20px; font-size: 14px; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--primary); text-decoration: underline; cursor: pointer; }
