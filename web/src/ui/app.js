@@ -75,13 +75,13 @@ function parseHash() {
   return { path: path || '/', params: new URLSearchParams(queryStr || '') };
 }
 
-const wouldLose = () => state.busy || state.unfinished || Boolean(state.fresh && !state.fresh.exported);
+const isUnsaved = () => Boolean(state.fresh && !state.fresh.exported);
+const wouldLose = () => state.busy || state.unfinished || isUnsaved();
 
 /** Leaving the page that holds an unsaved archive throws it away, so it takes a yes. */
 function mayLeave() {
   if (!wouldLose()) return true;
-  const unsaved = state.fresh && !state.fresh.exported;
-  const question = state.busy || (state.unfinished && !unsaved)
+  const question = state.busy || (state.unfinished && !isUnsaved())
     ? 'The archive is not finished. Leave this page and lose what was read so far?'
     : `This archive was not saved yet. Leave and lose it? To keep it, press Cancel${state.wizard ? ', then Open and save it,' : ''} and use Export → Download .zip.`;
   if (!window.confirm(question)) return false;
@@ -108,13 +108,17 @@ async function route() {
 
   if (path === '/scrape') {
     setLoaded(null);
-    state.wizard = renderScraper({
-      onReady: (loaded) => { state.fresh = loaded; },
-      onComplete: (loaded) => { setLoaded(loaded); navigate('#/view'); },
-      onBusy: (busy) => { state.busy = busy; },
-      onUnfinished: (unfinished) => { state.unfinished = unfinished; }
+    // A run that was left behind still ends a moment later; it has no say any more.
+    const current = (act) => (value) => { if (state.wizard === wizard) act(value); };
+    const wizard = renderScraper({
+      onReady: current((loaded) => { state.fresh = loaded; }),
+      onComplete: current((loaded) => { setLoaded(loaded); navigate('#/view'); }),
+      onBusy: current((busy) => { state.busy = busy; }),
+      onUnfinished: current((unfinished) => { state.unfinished = unfinished; }),
+      mayReplace: () => !isUnsaved() || window.confirm('The archive you just made was not saved. Make a new one in its place? To keep it, press Cancel, then Open and save it.')
     });
-    return show(state.wizard);
+    state.wizard = wizard;
+    return show(wizard);
   }
 
   if (path === '/demo') {
@@ -149,6 +153,7 @@ async function route() {
 }
 
 async function loadInto(loader, message) {
+  if (!mayLeave()) return;
   const screen = loadingScreen(message);
   show(screen);
   try {
@@ -196,21 +201,22 @@ function loadingScreen(message) {
 }
 
 // ---------- Export & Share ----------
-function loadedFilesForExport() {
+function loadedFilesForExport(loaded) {
   // Convert LoadedArchive.files (Map path→Blob) into the exporter's shape.
   const files = new Map();
-  for (const [path, blob] of state.loaded.files.entries()) files.set(path, { blob });
+  for (const [path, blob] of loaded.files.entries()) files.set(path, { blob });
   return files;
 }
 
 /** Older archives do not mark whose file is whose, so those files stay out of anything shared. */
-const unsureNote = () => (hasUnmarkedWork(state.loaded.graph)
+const unsureNote = (loaded) => (hasUnmarkedWork(loaded.graph)
   ? ' This archive was made by an older version that did not mark which files are yours, so all Drive files of assignments are left out.' : '');
 
 function openExportMenu() {
+  const { loaded } = state; // Packing takes a while, and another archive may be opened meanwhile.
   const overlay = modalShell('Export archive');
   const body = overlay._body;
-  const hasFiles = state.loaded.hasFiles;
+  const hasFiles = loaded.hasFiles;
   mount(body, [
     exportOption('download', 'Download .zip', hasFiles
       ? 'Everything: all files, your own work and grades. This is your backup; keep it to yourself.'
@@ -219,14 +225,14 @@ function openExportMenu() {
       mount(btn, [icon('spinner', { size: 16, class: 'spin' }), 'Packaging…']);
       try {
         let problems = null;
-        const blob = await exportZip(state.loaded.archive, loadedFilesForExport(), {
-          integrity: state.loaded.integrity,
+        const blob = await exportZip(loaded.archive, loadedFilesForExport(loaded), {
+          integrity: loaded.integrity,
           onProblems: (p) => { problems = p; },
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
-        triggerDownload(blob, suggestFilename(state.loaded.archive, 'zip'));
+        triggerDownload(blob, suggestFilename(loaded.archive, 'zip'));
         overlay.remove();
-        state.loaded.exported = true;
+        loaded.exported = true;
         const lost = problems ? problems.missing.length + problems.damaged.length : 0;
         if (lost) toast(`Saved, but ${lost} files were already missing or damaged in the archive you opened. The report lists them.`, 'error', 9000);
         else toast('Archive downloaded. Every file in it was checked.', 'success');
@@ -236,16 +242,16 @@ function openExportMenu() {
         mount(btn, 'Download .zip');
       }
     }),
-    exportOption('share', 'Download a copy for sharing', `A .zip with the class material${hasFiles ? ' and its files' : ''}, without your grades, your own work, your drafts and your account.${unsureNote()}`, async (btn) => {
+    exportOption('share', 'Download a copy for sharing', `A .zip with the class material${hasFiles ? ' and its files' : ''}, without your grades, your own work, your drafts and your account.${unsureNote(loaded)}`, async (btn) => {
       btn.disabled = true;
       try {
         let lost = 0;
-        const blob = await exportShareZip(state.loaded.archive, loadedFilesForExport(), {
-          integrity: state.loaded.integrity,
+        const blob = await exportShareZip(loaded.archive, loadedFilesForExport(loaded), {
+          integrity: loaded.integrity,
           onProblems: (p) => { lost = p.missing.length + p.damaged.length; },
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
-        triggerDownload(blob, suggestFilename(state.loaded.archive, 'zip').replace(/\.zip$/, '-to-share.zip'));
+        triggerDownload(blob, suggestFilename(loaded.archive, 'zip').replace(/\.zip$/, '-to-share.zip'));
         overlay.remove();
         if (lost) toast(`Copy for sharing downloaded, but ${lost} files are missing or damaged in the archive you opened. The report inside lists them.`, 'error', 9000);
         else toast('Copy for sharing downloaded.', 'success');
@@ -255,7 +261,7 @@ function openExportMenu() {
       }
     }),
     exportOption('file', 'Download .json', 'The text and links only, no files. It also holds your grades, your own work and your account, so keep it to yourself.', (btn) => {
-      triggerDownload(exportJson(state.loaded.archive), suggestFilename(state.loaded.archive, 'json'));
+      triggerDownload(exportJson(loaded.archive), suggestFilename(loaded.archive, 'json'));
       overlay.remove();
       toast('JSON downloaded.', 'success');
     })
@@ -271,11 +277,12 @@ async function openShare() {
       el('div', { style: { marginTop: '10px' } }, 'Generating link…')
     ])
   ]);
-  const inline = await buildInlineShareLink(state.loaded.archive);
+  const { loaded } = state;
+  const inline = await buildInlineShareLink(loaded.archive);
   const children = [];
 
   if (inline.ok) {
-    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades and your own work are left out. Files are not included in a link.' + unsureNote()));
+    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades and your own work are left out. Files are not included in a link.' + unsureNote(loaded)));
     children.push(linkRow(inline.url));
   } else {
     children.push(el('div', { class: 'notice' }, [icon('info', { size: 18 }), inline.reason]));

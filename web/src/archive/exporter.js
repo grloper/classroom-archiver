@@ -119,10 +119,12 @@ function withLosses(archive, integrity) {
 }
 
 /** A .zip to give to other people: the class material, without grades, own work, drafts or the account. */
-export function exportShareZip(archive, files, options) {
+export function exportShareZip(archive, files, { integrity = null, ...options } = {}) {
   const shareable = makeShareable(archive, { keepFiles: true });
   const promised = promisedFiles(shareable.graph);
-  return exportZip(shareable, new Map([...files].filter(([path]) => promised.has(path))), options);
+  // Even the name of a file that was left out is nobody else's business.
+  const known = integrity && { damaged: integrity.damaged.filter((d) => promised.has(d.path)), index: [] };
+  return exportZip(shareable, new Map([...files].filter(([path]) => promised.has(path))), { ...options, integrity: known });
 }
 
 /** Metadata-only JSON export (references, no binaries). */

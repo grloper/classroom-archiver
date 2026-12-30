@@ -26,18 +26,16 @@ export function loadGis() {
   if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) return Promise.resolve();
   if (gisLoading) return gisLoading;
   gisLoading = new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${GIS_SRC}"]`);
-    if (existing) {
-      existing.addEventListener('load', () => resolve());
-      existing.addEventListener('error', () => reject(new Error('Failed to load Google sign-in.')));
-      return;
-    }
     const script = document.createElement('script');
     script.src = GIS_SRC;
     script.async = true;
     script.defer = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load Google sign-in. Check your connection.'));
+    script.onerror = () => {
+      gisLoading = null; // The next press of the button tries again.
+      script.remove();
+      reject(new Error('Failed to load Google sign-in. Check your connection.'));
+    };
     document.head.appendChild(script);
   });
   return gisLoading;
@@ -55,6 +53,7 @@ export class GoogleSession {
     this.clientId = clientId;
     this.scopes = scopes;
     this.tokenClient = null;
+    this.clientFor = null; // The Client ID that tokenClient was made with.
     this.accessToken = null;
     this.expiresAt = 0;
     this.account = null;
@@ -85,6 +84,7 @@ export class GoogleSession {
   async init() {
     if (!this.clientId) throw new Error('No Google OAuth Client ID configured.');
     await loadGis();
+    this.clientFor = this.clientId;
     // Google fixes the callbacks when the client is created, so they stay in
     // place and settle whichever request is waiting.
     this.tokenClient = window.google.accounts.oauth2.initTokenClient({
@@ -134,7 +134,8 @@ export class GoogleSession {
   }
 
   async signIn() {
-    if (!this.tokenClient) await this.init();
+    const corrected = this.clientFor && this.clientFor !== this.clientId;
+    if (!this.tokenClient || corrected) await this.init();
     // Always show Google's screen here: it is how a person switches account or
     // ticks a permission that they left out.
     const grant = await this.requestToken({ prompt: this.accessToken && !this.missingScopes.length ? '' : 'consent' });
@@ -204,6 +205,7 @@ export class GoogleSession {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       if (attempt) await sleep(400 * 2 ** attempt);
       const res = await fetch(address, {
+        signal: AbortSignal.timeout(15_000),
         headers: { Authorization: `Bearer ${token}` }
       }).catch(() => null);
       if (res?.ok) return res.json();

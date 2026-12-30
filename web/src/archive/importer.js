@@ -187,7 +187,7 @@ async function importZipBlob(blob, onProgress) {
     }
     copies.forEach((entry) => used.add(entry));
     const { data, checked } = best;
-    const reason = best.reason || (before.damaged.has(path) ? 'It was already damaged in the copy this one was made from.' : null) || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
+    const reason = best.reason || (!info.sha256 && before.damaged.has(path) ? 'It was already damaged in the copy this one was made from.' : null) || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
     if (data) files.set(path, data);
     if (reason) integrity.damaged.push({ path, reason });
     else integrity.ok += 1;

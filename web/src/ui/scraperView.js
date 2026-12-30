@@ -25,6 +25,7 @@ export function renderScraper(handlers) {
   let cache = createCache(); // What is already here, so trying again repeats only what failed.
   let stopper = null;
   let finished = false;
+  let lastChoice = null;
 
   const root = el('div', { class: 'wizard' });
 
@@ -58,7 +59,7 @@ export function renderScraper(handlers) {
   const resultActions = el('div', { style: { display: 'none', marginTop: '14px' } });
 
   const step1 = step(1, 'Connect your Google account', 'Sign in so the app can read your Classroom. Read-only — it can never change or post anything.', [
-    session.isConfigured ? null : clientIdField,
+    config.google.clientId ? null : clientIdField,
     el('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' } }, [signInBtn, accountLine])
   ].filter(Boolean));
 
@@ -92,7 +93,8 @@ export function renderScraper(handlers) {
     step1.classList.toggle('active', !session.isSignedIn);
     step2.classList.toggle('active', session.isSignedIn);
     step3.classList.toggle('active', session.isSignedIn);
-    runBtn.disabled = !session.isSignedIn || running || busyElsewhere;
+    // A sign-in that ended by itself is renewed by the run.
+    runBtn.disabled = !session.accessToken || running || busyElsewhere;
   }
 
   async function doSignIn() {
@@ -103,7 +105,6 @@ export function renderScraper(handlers) {
       return;
     }
     session.clientId = cid;
-    localStorage.setItem(CLIENT_ID_KEY, cid);
     signInBtn.disabled = true;
     busyElsewhere = true;
     updateStepStates();
@@ -111,6 +112,7 @@ export function renderScraper(handlers) {
     const person = session.userId;
     try {
       await session.signIn();
+      localStorage.setItem(CLIENT_ID_KEY, cid); // Only one that works is worth remembering.
       mount(signInBtn, [icon('check', { size: 17 }), 'Signed in']);
       signInBtn.classList.remove('primary');
       signInBtn.classList.add('success');
@@ -212,6 +214,9 @@ export function renderScraper(handlers) {
       toast(err.message, 'error', 6000);
       return;
     }
+    const choice = JSON.stringify([courseFilterIds, driveCheck.checked]);
+    if ((fresh || choice !== lastChoice) && handlers.mayReplace?.() === false) return;
+    lastChoice = choice;
     // Running a finished archive again reads the classes anew.
     if (fresh) cache = { ...createCache(), known: cache.known };
     finished = false;

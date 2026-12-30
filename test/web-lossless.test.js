@@ -482,7 +482,7 @@ const onDrive = (known) => (url, ctx) => {
   if (url.searchParams.get('alt') === 'media') return known[file].media?.(ctx) ?? reply(known[file].text, 200, known[file].mimeType);
   return known[file].meta?.(ctx) ?? reply({ id: file, name: file, modifiedTime: 'day-1', capabilities: { canDownload: true }, ...known[file], text: undefined });
 };
-const only = (archive) => attachments(archive)[0];
+const soleAttachment = (archive) => attachments(archive)[0];
 
 test('Stop while Google waits for a click ends the wait, and the next try asks again', async () => {
   const session = new GoogleSession('client', ['a']);
@@ -528,7 +528,7 @@ test('an earlier copy never hides an error, and is never thrown away', async () 
   const file = await importFile(new File([await exportZip(old.archive, blobs(old.files))], 'x.zip'));
   const again = async (changes) => {
     const next = await run(tiny([driveFile('a')], onDrive({ a: { ...good.a, modifiedTime: 'day-2', ...changes } })), { cache: await cacheFromArchive(file) });
-    const kept = only(next.archive);
+    const kept = soleAttachment(next.archive);
     assert.equal(await next.files.get(kept.local_path).blob.text(), text);
     return { ...kept, complete: next.archive.report.complete, retryable: retryableCount(next.archive.graph, next.archive.report) };
   };
@@ -561,7 +561,7 @@ test('a link to a file that could not be read is not called a website', async ()
   const link = (url, title) => [{ link: { url, ...(title ? { title } : {}) } }];
   const read = async (url, respond) => {
     const { archive } = await run(tiny(link(url), (u, ctx) => (u.hostname === 'files.example' ? respond(ctx) : null)));
-    return { ...only(archive), complete: archive.report.complete };
+    return { ...soleAttachment(archive), complete: archive.report.complete };
   };
   const blocked = await read('https://files.example/exam.pdf', () => { throw new TypeError('Failed to fetch'); });
   assert.deepEqual([blocked.status, blocked.code, blocked.complete], ['partial', 'linked_file', false]);
@@ -595,8 +595,8 @@ test('a folder that could only partly be listed keeps what it has and says so', 
   for (const next of [() => refuse(503, 'backendError'), () => reply({ files: [{ id: 'k', name: 'k.txt' }], nextPageToken: 'p2' })]) {
     const { archive, files } = await run(folder(next));
     assert.equal(files.size, 1);
-    assert.equal(only(archive).status, 'partial');
-    assert.match(only(archive).reason, /Only 1 files of this folder/);
+    assert.equal(soleAttachment(archive).status, 'partial');
+    assert.match(soleAttachment(archive).reason, /Only 1 files of this folder/);
     assert.equal(archive.report.complete, false);
   }
 });
@@ -780,6 +780,10 @@ test('the copy for sharing keeps the class material and nothing personal', async
   const loaded = await importFile(new File([shared], 's.zip'));
   assert.equal(loaded.integrity.complete, true);
   assert.ok(loaded.files.size > 70);
+  // Not even the name of an own file that was found damaged.
+  const own = [...first.files.keys()].find((path) => path.includes('My submission'));
+  const integrity = { damaged: [{ path: own, reason: 'x' }], index: [] };
+  assert.ok(!(await inside(await exportShareZip(first.archive, blobs(first.files), { integrity }), 'manifest.json')).includes('My submission'));
 });
 
 // ---------- found in the second review ----------
@@ -833,8 +837,8 @@ test('the copy for sharing says when Google did not give the whole class', async
 test('flat archives from strangers are cleaned too', async () => {
   const flat = { courses: [{ id: 'c', name: 'C' }], topics: [], materials: [{ id: 'm', course_id: 'c', title: 'M' }], attachments: [{ id: 'a', material_id: 'm', filename: 9, local_path: '../../evil.txt' }] };
   const loaded = await importFile(new File([JSON.stringify(flat)], 'x.json'));
-  assert.deepEqual(only(loaded.archive).local_path, 'evil.txt');
-  assert.equal(only(loaded.archive).filename, '9');
+  assert.deepEqual(soleAttachment(loaded.archive).local_path, 'evil.txt');
+  assert.equal(soleAttachment(loaded.archive).filename, '9');
 });
 
 test('a file that always ends in an error is given up on, not repeated forever', async () => {
