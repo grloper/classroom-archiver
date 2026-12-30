@@ -39,10 +39,6 @@ jobs:
           npx --yes retire@6.1.3 --version
           npx --yes retire@6.1.3 --path web --verbose
           npx --yes retire@6.1.3 --path src/api/ui --verbose
-      - name: facts
-        run: |
-          npm audit fix --package-lock-only --ignore-scripts || true
-          git diff package-lock.json
 
   code:
     name: code (Semgrep)
