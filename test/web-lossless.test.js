@@ -108,7 +108,7 @@ test('files at Google are saved also when a class only links to them', async () 
   assert.match(list[4].reason, /not shared with this account/);
   assert.equal(first.archive.report.files_from_text, 3);
   const shared = makeShareable(first.archive, { keepFiles: true }).graph.courses.flatMap((c) => c.topics.flatMap((t) => t.materials)).find((m) => m.title === 'קבצים מאחורי קישורים');
-  assert.equal(shared.attachments.length, 5);
+  assert.deepEqual(shared.attachments.map((a) => a.filename), ['הורדה.pdf', 'מתוך מסמך.pdf'], 'the class was not given the others');
 });
 
 test('addresses in a text are read as a person would read them', () => {
@@ -120,6 +120,12 @@ test('addresses in a text are read as a person would read them', () => {
     assert.deepEqual(ids(`https://docs.google.com/document/d/${id}/edit https://docs.google.com/document/d/${id}/view`), [id], 'one file, one copy');
     assert.deepEqual(ids(`https://docs.google.com/document/d/${id}/edit`, [id]), [], 'attached anyway');
     for (const text of ['', null, 'docs.google.com', `https://files.example/docs.google.com/document/d/${id}`, `https://docs.google.com.example/d/${id}`]) assert.deepEqual(ids(text), [], String(text));
+    // Written close together, or with something right behind them.
+    const other = 'z9y8x7w6v5u4t3s2r1q0';
+    for (const between of [';', ')(', '*', '—', ',', '']) assert.deepEqual(ids(`https://drive.google.com/file/d/${id}/view${between}https://docs.google.com/document/d/${other}/edit`), [id, other], between);
+    for (const text of [`[https://example.com](https://drive.google.com/file/d/${id}/view)`, `https://short.example/x,https://drive.google.com/file/d/${id}/view`, `https://drive.google.com/file/d/${id}'s`, `https://drive.google.com/file/d/${id}(עמוד3)`,
+      `https://drive.google.com/file/d/${id},file2`, `https://drive.google.com/open?id=${id},thanks`, `https://drive.google.com/open?usp=x&amp;id=${id}`, `https://drive.google.com/file/d/${id}\u200f/view`]) assert.deepEqual(ids(text), [id], text);
+    assert.deepEqual(ids(`https://docs.google.com/forms/d/${id}/viewform`), [], 'a form is not a file');
     const start = Date.now();
     ids(')'.repeat(300_000)); ids('https://'.repeat(50_000)); ids(`https://x${'.'.repeat(300_000)}`);
     assert.ok(Date.now() - start < 1500);

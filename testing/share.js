@@ -112,7 +112,7 @@ const checks = {
       await until('the archive', () => again.win.document.querySelector('.viewer'));
       await wait(500);
       say(`  ${name} opens: ${things(again)}`);
-      await again.press('.course-card', /ביולוגיה/);
+      await again.press('.course-card, .course-item', /ביולוגיה/);
       await again.press('.attach', /דף עבודה|הורדה/);
       const view = await until('the preview', () => again.win.document.querySelector('.modal-overlay iframe, .modal-overlay embed, .modal-overlay object, .modal-overlay img'));
       say(`    a PDF is shown in <${view.tagName.toLowerCase()}> from ${String(view.src || view.data).slice(0, 5)}`);

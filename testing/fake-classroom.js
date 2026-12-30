@@ -24,7 +24,7 @@ function pdf(text) {
     '<</Type/Catalog/Pages 2 0 R>>',
     '<</Type/Pages/Kids[3 0 R]/Count 1>>',
     '<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
-    `<</Length ${text.length + 34}>>stream\nBT /F1 18 Tf 30 100 Td (${text}) Tj ET\nendstream`,
+    `<</Length ${text.length + 62}>>stream\n0 0.5 0.4 rg 30 40 200 30 re f\nBT /F1 18 Tf 30 100 Td (${text}) Tj ET\nendstream`,
     '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'
   ];
   let out = '%PDF-1.4\n';

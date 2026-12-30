@@ -122,11 +122,13 @@ function normalizeDriveAttachment(materialId, raw) {
 export function driveLinksInText(text, have = []) {
   const seen = new Set(have);
   const found = [];
-  for (const word of String(text || '').split(/[\s<>"“”|]+/)) {
+  // An address ends at the first character that these addresses never hold, or where the next one starts.
+  for (const word of String(text || '').replace(/&amp;/gi, '&').split(/[^\w\-./?=&%#:~+@]+|(?=https?:\/\/)/i)) {
     const at = word.search(/https?:\/\/|(?:drive|docs|sheets|slides|script|jamboard|vids)\.google\.com\//i);
-    if (at < 0) continue;
+    // Apps cannot read Forms. Their address stays in the text.
+    if (at < 0 || !/google/i.test(word) || /\/forms\//i.test(word)) continue;
     let end = word.length;
-    while (/[^\w/=&-]/.test(word[end - 1])) end -= 1; // The full stop or bracket after it.
+    while (/[^\w/=&-]/.test(word[end - 1])) end -= 1; // The full stop after it.
     const url = /^http/i.test(word.slice(at)) ? word.slice(at, end) : `https://${word.slice(at, end)}`;
     const fileId = extractDriveFileId(url);
     if (!fileId || seen.has(fileId)) continue;

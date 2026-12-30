@@ -113,7 +113,8 @@ From the viewer, click **Share** (top-right):
   and original links only — your downloaded files are *not* embedded in a link).
   Some chats cut long links; the window says when a link is long.
 - **Share the files too** — click **Export → Download a copy for sharing** and send
-  that `.zip`. Whoever gets it opens it in the app.
+  that `.zip`. Whoever gets it opens it in the app. Drive files that a post only links
+  to in its text are not in that copy, because the class may not be allowed to open them.
 - **A link that opens the files** — put that copy in a public GitHub repository or in
   Dropbox, paste its address in the same **Share** window and press **Make link**. The
   app first tries that the address opens. Google Drive and OneDrive do not let other

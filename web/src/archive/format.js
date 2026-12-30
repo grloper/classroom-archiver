@@ -335,12 +335,25 @@ const SHARED = {
   course: ['id', 'name', 'url', 'teacher', 'created_at', 'section', 'description', 'room'],
   topic: ['id', 'title', 'synthetic'],
   item: ['id', 'title', 'description', 'type', 'due_date', 'source_url', 'url', 'alternateLink', 'created_at', 'updated_at', 'state', 'max_points', 'choices'],
-  attachment: ['id', 'parent_id', 'from_text', 'folder_path', 'filename', 'title', 'mime_type', 'provider', 'file_id', 'source_url', 'download_url', 'status', 'bytes', 'skipped_reason'],
+  attachment: ['id', 'parent_id', 'folder_path', 'filename', 'title', 'mime_type', 'provider', 'file_id', 'source_url', 'download_url', 'status', 'bytes', 'skipped_reason'],
   saved: ['local_path', 'sha256', 'modified_at', 'google_type', 'code', 'reason', 'help', 'retryable'],
   file: ['label', 'filename', 'mime_type', 'local_path', 'bytes', 'sha256'],
   list: ['list', 'course', 'course_id', 'state', 'count', 'code', 'reason'],
   meta: ['app', 'appVersion', 'generatedAt', 'source', 'title']
 };
+
+/**
+ * Without the person's own work, and without files that the text only links to: attaching a file
+ * shows it to the class, writing its address does not. The address itself is still in the text.
+ */
+function attachedForAll(item) {
+  const left = new Set();
+  return item.attachments.filter((a) => {
+    if (!a.from_text && !left.has(a.parent_id)) return !isOwnWork(a, item);
+    left.add(a.id); // What is inside a folder comes after it.
+    return false;
+  });
+}
 
 /** Google can write into a link which account opened it: its address, or its number. */
 const WHO = ['authuser', 'ouid'];
@@ -393,7 +406,7 @@ export function makeShareable(archive, { keepFiles = false } = {}) {
           ...sharedLinks(pick(m, SHARED.item)),
           ...sharedRubric(m.rubric),
           local_path: null,
-          attachments: m.attachments.filter((a) => !isOwnWork(a, m)).map((a) => sharedAttachment(a, keepFiles))
+          attachments: attachedForAll(m).map((a) => sharedAttachment(a, keepFiles))
         }))
         // The name of a topic can say as much as the items in it that were left out.
       })).filter((t) => t.materials.length || !(t.synthetic || t.hadItems)).map((t) => omit(t, 'hadItems'))

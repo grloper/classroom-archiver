@@ -23,14 +23,15 @@
 - Drive files are also found behind download addresses and behind links copied out of
   Docs or Gmail; these were kept as plain links before.
 - Drive files that a teacher only wrote into the title or text of a post are saved too,
-  with the note “Linked in the text”.
+  with the note “Linked in the text”. They stay out of copies made for sharing, because
+  the class may not be allowed to open them.
 - The local server answers its own page only, opens documents but not programs,
   and the sign-in of the local engine accepts only the answer to its own question.
   Update if you use the local engine.
 - The local engine no longer lets two attachments of one name overwrite each other,
   can save long names in every language, and keeps its sign-in and grades readable
   for their owner only.
-- Three packages that the local engine no longer used are gone, and the others are up to date.
+- Three packages that the local engine no longer used are gone, and the others have every known fix.
 - Every pull request is checked with npm audit, OSV-Scanner, retire.js, Semgrep,
   gitleaks and OWASP ZAP.
 
