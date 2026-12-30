@@ -146,7 +146,10 @@ export async function fetchDriveItem(session, { fileId, resourceKey, known }, { 
     if (NOTHING_TO_DOWNLOAD[meta.mimeType]) return settled('link_only', NOTHING_TO_DOWNLOAD[meta.mimeType], about);
     if (meta.capabilities?.canDownload === false) return orOlder(settled('failed', 'download_off', about), known);
     if (meta.mimeType === `${GOOGLE}vid`) return { ...(await fetchVid(session, meta, resourceKey, signal)), ...about };
-    if (EXPORT_TARGETS[meta.mimeType]) return orOlder({ ...(await exportAll(session, meta, resourceKey, signal)), ...about }, known);
+    if (EXPORT_TARGETS[meta.mimeType]) {
+      const result = { ...(await exportAll(session, meta, resourceKey, signal)), ...about };
+      return result.state === 'partial' ? joinTries(known, result) : orOlder(result, known);
+    }
     if (isWorkspaceFile(meta.mimeType)) return settled('link_only', 'not_exportable', about);
     return { state: 'saved', files: [await downloadOriginal(session, meta, resourceKey, signal)], ...about };
   } catch (err) {
@@ -303,7 +306,7 @@ function someCopies(googleType, files, { cause, ...why }) {
 export function joinTries(earlier, now) {
   if (!earlier || !['failed', 'partial'].includes(now.state)) return now;
   if (now.state === 'failed' || (now.older && !earlier.older)) return earlier;
-  if (now.older) return now;
+  if (now.older || (now.resolved_id && earlier.resolved_id && now.resolved_id !== earlier.resolved_id)) return now;
   if (now.children && earlier.children) {
     const children = byName(new Map([...earlier.children, ...now.children].map((c) => [c.id, c])));
     return someChildren({ ...now, children });

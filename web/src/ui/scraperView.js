@@ -121,6 +121,7 @@ export function renderScraper(handlers) {
       // Nothing read for one account may end up in another's archive. The earlier
       // .zip was chosen by hand and is matched file by file, so it stays.
       if (!person || person !== session.userId) cache = { ...createCache(), known: cache.known };
+      if (person ? person !== session.userId : !drive || drive !== session.driveId) picker.reset();
       busyElsewhere = false;
       if (session.missingScopes.length) {
         signInBtn.disabled = false;
@@ -131,7 +132,7 @@ export function renderScraper(handlers) {
       picker.setLoading(true);
       try {
         const courseList = await listCourses(session, config.courseStates);
-        picker.setCourses(courseList, { keep: person ? person === session.userId : Boolean(drive) && drive === session.driveId });
+        picker.setCourses(courseList);
       } catch (err) {
         const why = explain(err);
         picker.setProblem(`Your courses could not be read. ${why.reason}`);

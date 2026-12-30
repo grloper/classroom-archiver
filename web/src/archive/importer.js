@@ -220,6 +220,9 @@ async function importZipBlob(blob, onProgress) {
     if (reason) integrity.damaged.push({ path, reason });
     else integrity.extra.push({ path });
   }
+  // Damage so bad that nothing of the file could be taken along.
+  const named = new Set([...promised.keys(), ...files.keys(), ...integrity.damaged.map((d) => d.path)]);
+  for (const path of before.damaged) if (!named.has(path)) integrity.damaged.push({ path, reason: DAMAGED_BEFORE });
   integrity.complete = !integrity.missing.length && !integrity.damaged.length && !integrity.truncated && !integrity.index.length;
   return new LoadedArchive(archive, files, integrity);
 }

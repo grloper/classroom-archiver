@@ -106,7 +106,7 @@ export async function scrapeClassroom({
   return { entities, files, lists, google, cache };
 }
 
-/** Reads a list, unless an earlier try read it whole (`anew` reads it all the same, and says when that fails). A try that got less than an earlier one does not replace it. */
+/** Reads a list, unless an earlier try read it whole (`anew` reads it all the same, and says when that fails). Tries that got only a part add up. */
 async function readOnce(cache, key, fn, signal, { anew = false } = {}) {
   if (!anew && cache.lists.has(key)) return { outcome: cache.lists.get(key), again: true };
   let outcome = await readList(fn, signal);
@@ -114,10 +114,22 @@ async function readOnce(cache, key, fn, signal, { anew = false } = {}) {
   if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
   if (outcome.code === 'rubrics_some') outcome.state = 'partial';
   const earlier = cache.best.get(key);
-  if (outcome.state !== 'complete' && earlier?.count > outcome.count && !(anew && outcome.state === 'failed')) outcome = earlier;
+  if (earlier && outcome.state !== 'complete' && !(anew && outcome.state === 'failed')) outcome = joinLists(earlier, outcome);
   if (['complete', 'partial'].includes(outcome.state)) cache.best.set(key, outcome);
   if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
   return { outcome, again: false };
+}
+
+const idOf = (entry) => entry.id ?? entry.topicId ?? entry.userId ?? `${entry.courseWorkId}/${entry.rubric?.id}`;
+
+/** Everything two tries at a list got, in the newer version. Without anything new, the earlier answer stands. */
+function joinLists(earlier, now) {
+  const old = new Set(earlier.items.map(idOf));
+  const more = now.items.filter((entry) => !old.has(idOf(entry)));
+  if (!more.length && earlier.count >= now.count) return earlier;
+  const newer = new Map(now.items.map((entry) => [idOf(entry), entry]));
+  const items = [...earlier.items.map((entry) => newer.get(idOf(entry)) || entry), ...more];
+  return { ...now, items, count: items.length, received: items.length };
 }
 
 async function readCourse({ session, course, me, signal, cache, entities, google, lists, warn }) {

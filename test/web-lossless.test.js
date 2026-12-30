@@ -989,6 +989,9 @@ test('a copy from an earlier archive never takes the place of a newer one', asyn
   const older = { state: 'partial', older: true, files: [text('pdf'), text('docx')], google_type: 'application/vnd.google-apps.document', modified_at: 'day-1' };
   assert.equal(joinTries(newer, older), newer);
   assert.equal(joinTries(older, newer), newer);
+  const elsewhere = (id) => ({ state: 'partial', files: [], resolved_id: id, children: [{ id: `in ${id}`, name: 'x' }] });
+  const other = elsewhere('Y');
+  assert.equal(joinTries(elsewhere('X'), other), other); // A shortcut that now leads elsewhere.
   const again = { ...older };
   assert.equal(joinTries(older, again), again); // Still marked as older, never as whole.
 });
@@ -1018,13 +1021,56 @@ test('a retry that gets fewer classes keeps the classes that were there', async 
   }
 });
 
+test('what two tries at a list got adds up, and a new class is never dropped', async () => {
+  let pages = [['a'], ['b'], ['c']];
+  const google = install(tiny([], (url) => {
+    if (url.pathname !== '/v1/courses') return null;
+    const page = pages[Number(url.searchParams.get('pageToken') || 0)];
+    if (!page) return refuse(503, 'backendError');
+    const next = Number(url.searchParams.get('pageToken') || 0) + 1;
+    return reply({ courses: page.map((id) => ({ id, name: id, ownerId: 't' })), ...(next < 3 ? { nextPageToken: String(next) } : {}) });
+  }));
+  try {
+    const session = fakeSession(google);
+    const one = await scrapeClassroom({ session });
+    pages = [['new', 'a']];
+    const two = await scrapeClassroom({ session, cache: one.cache });
+    assert.deepEqual(two.entities.courses.map((c) => c.id).sort(), ['a', 'b', 'c', 'new']);
+    assert.equal(two.lists.find((l) => l.list === 'Courses').state, 'partial');
+  } finally {
+    google.restore();
+  }
+});
+
+test('half a document in an earlier archive and the other half now make a whole one', async () => {
+  let wanted = 'application/pdf';
+  const google = install(tiny([driveFile('doc')], (url, ctx) => {
+    if (url.pathname.endsWith('/export')) return url.searchParams.get('mimeType').includes(wanted) ? reply(wanted, 200, 'application/pdf') : refuse(503, 'backendError');
+    return onDrive({ doc: { mimeType: 'application/vnd.google-apps.document' } })(url, ctx);
+  }));
+  try {
+    const session = fakeSession(google);
+    const one = await scrapeClassroom({ session });
+    const saved = await exportZip(assembleArchive(one, { generatedAt: WHEN }), blobs(one.files));
+    wanted = 'wordprocessingml';
+    const two = await scrapeClassroom({ session, cache: await cacheFromArchive(await importFile(new File([saved], 'a.zip'))) });
+    const doc = soleAttachment(assembleArchive(two, { generatedAt: WHEN }));
+    assert.deepEqual([doc.status, doc.downloaded_files.map((f) => f.label)], ['complete', ['pdf', 'docx']]);
+  } finally {
+    google.restore();
+  }
+});
+
 test('damage to a file the index does not name is remembered in every later copy', async () => {
   const { archive } = await importFile(new File([zip], 'a.zip'));
   const files = new Map([...blobs(first.files), ['forgotten.txt', { blob: new Blob(['half']) }]]);
   let copy = await exportZip(archive, files, { integrity: { damaged: [{ path: 'forgotten.txt', reason: 'x' }], index: [] } });
-  for (let round = 0; round < 2; round += 1) {
+  for (let round = 0; round < 3; round += 1) {
     const loaded = await importFile(new File([copy], 'b.zip'));
     assert.deepEqual(loaded.integrity.damaged.map((d) => d.path), ['forgotten.txt']);
-    copy = await exportZip(loaded.archive, new Map([...loaded.files].map(([path, blob]) => [path, { blob }])), { integrity: loaded.integrity });
+    if (round === 1) loaded.files.delete('forgotten.txt'); // As when nothing of it could be unpacked.
+    const seen = [];
+    copy = await exportZip(loaded.archive, new Map([...loaded.files].map(([path, blob]) => [path, { blob }])), { integrity: loaded.integrity, onProblems: (p) => seen.push(...p.damaged) });
+    assert.deepEqual(seen, ['forgotten.txt']);
   }
 });

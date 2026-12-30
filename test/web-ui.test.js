@@ -231,7 +231,7 @@ test('an archive that opens too late does not cover the page the person went on 
   }
 }));
 
-test('signing in again keeps the chosen class for the same person, and clears it for another', () => open(async (page) => {
+test('signing in again keeps the chosen class for the same person, and clears it for another', () => open(async (page, google) => {
   page.nextSignIn.push({ access_token: 'A', scope: 'only-one' });
   page.button(/Sign in/).click();
   await page.until(() => /All courses/.test(page.text()));
@@ -244,4 +244,19 @@ test('signing in again keeps the chosen class for the same person, and clears it
     await page.pause(20);
     assert.equal(page.root.querySelector('.course-picker-trigger').textContent, chosen);
   }
+  // Also when the other person's list could not be read the first time.
+  await page.choose('Beta');
+  google.answer = (url) => (url.pathname === '/v1/courses' ? refused(404) : null);
+  const signIn = async () => {
+    page.nextSignIn.push({ access_token: 'C', scope: 'only-one' });
+    page.button(/Sign in again/).click();
+    await page.pause(20);
+    await page.until(() => !/Loading courses/.test(page.text()));
+    await page.pause(20);
+  };
+  await signIn();
+  assert.match(page.text(), /courses could not be read/);
+  google.answer = null;
+  await signIn();
+  assert.equal(page.root.querySelector('.course-picker-trigger').textContent, 'All courses (2)');
 }));

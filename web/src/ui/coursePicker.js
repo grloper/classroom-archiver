@@ -162,13 +162,20 @@ export function createCoursePicker({ onSelectionChange } = {}) {
 
   return {
     root,
-    /** `keep` leaves chosen what was chosen, for one person who signs in again. */
-    setCourses: (c, { keep = false } = {}) => {
+    /** For another person: neither the classes nor the choice of the last one. */
+    reset: () => {
+      courses = [];
+      loadedOnce = false;
+      selectedIds.clear();
+      renderList();
+      updateTrigger();
+    },
+    setCourses: (c) => {
       courses = c || [];
       problem = '';
       loadedOnce = true;
       const here = new Set(courses.map((course) => course.id));
-      selectedIds = new Set(keep ? [...selectedIds].filter((id) => here.has(id)) : []);
+      selectedIds = new Set([...selectedIds].filter((id) => here.has(id)));
       isLoading = false;
       searchQuery = '';
       searchInput.value = '';

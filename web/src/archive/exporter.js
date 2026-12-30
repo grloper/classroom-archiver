@@ -71,6 +71,7 @@ export async function exportZip(archive, files = new Map(), { onProgress = noop,
     entry.sum = expected || entry.sha256;
     if ((expected && expected !== entry.sha256) || archive.losses?.damaged?.includes(entry.path)) damaged.push(entry.path);
   }
+  for (const path of archive.losses?.damaged || []) if (!files.has(path) && !promised.has(path)) damaged.push(path);
   const lost = { missing, damaged };
   if (missing.length || damaged.length) onProblems(lost);
 
