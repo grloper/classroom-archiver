@@ -12,7 +12,7 @@
 - “Too many requests” answers and dropped connections were treated as final.
   They are now retried, and a dropped download continues where it stopped.
 - A sign-in that ended after an hour ended the run. The page now asks for one
-  click and goes on.
+  click and goes on, and refuses to go on as a different person.
 - Links and videos were counted as downloaded files.
 - Submission videos, Gemini Gems, NotebookLM notebooks and kinds Google adds
   later were dropped (also in the local engine).
@@ -23,18 +23,20 @@
   archive, and every item that is not, with the reason and what to do.
 - **Try the failed again**, **Stop** / **Continue**, and continuing from an
   earlier `.zip`, all without downloading again what is already saved.
-- Text, grades, answers, question choices, due dates, announcements, drafts for
-  teachers, files inside linked folders, Google’s own raw answers, and an Office
+- Grades, answers, question choices, rubrics, drafts for teachers, files inside linked folders, Google’s own raw answers, and an Office
   copy beside each Docs and Slides PDF.
 - A SHA-256 for every file, checked when the `.zip` is written and when opened. A
-  cut or damaged `.zip` still opens and says exactly what is missing.
+  cut or damaged `.zip` still opens if its index survived, and says exactly what
+  is missing.
 - The same classroom always gives the same names, order and content.
 - `.zip` files larger than 4 GB. JSZip is no longer loaded from the network.
 
 ### Safer
 
 - Saved files that contain web code are never run inside the page.
-- Share links leave out grades, your own work and your account.
+- Share links leave out grades, your own work, drafts and your account. **Download
+  a copy for sharing** does the same for a `.zip` with files.
+- Leaving the page asks first when an archive was not saved yet.
 
 ## v2.0.0 - Zero-Setup Web App
 

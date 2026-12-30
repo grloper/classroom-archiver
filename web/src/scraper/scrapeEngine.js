@@ -62,6 +62,7 @@ export async function scrapeClassroom({
     const wanted = new Set(courseFilterIds);
     courses = courses.filter((c) => wanted.has(c.id));
     const found = new Set(courses.map((c) => c.id));
+    if (!courses.length) warn('None of the chosen classes is in this account, so nothing will be archived.');
     for (const id of wanted) {
       if (!found.has(id)) {
         lists.push({ list: 'Class', course: id, course_id: id, state: 'failed', count: 0, ...REASONS.no_course });
