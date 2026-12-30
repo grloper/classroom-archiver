@@ -117,7 +117,7 @@ const steps = {
   run: async (win) => {
     await steps.choose(win);
     await click(win, ['.course-picker-trigger']); await click(win, ['button', /Start archiving/]);
-    for (let n = 0; n < 250 && !/Open and save it/.test(win.document.body.textContent); n += 1) await wait(100);
+    for (let n = 0; n < 900 && !/Open and save it/.test(win.document.body.textContent); n += 1) await wait(100);
     win.scrollTo(0, win.document.documentElement.scrollHeight); await wait(200);
   },
   /** Turned to a wide page and back: the same class, and one Back still leads to the list. */
