@@ -4,9 +4,13 @@
  * instead of leaving the archive. Layers share one address, so no route changes.
  */
 const layers = [];
-let listening = false;
 
 const depthNow = () => window.history?.state?.layer || 0;
+
+/** Called once, when the app starts. */
+export function listenForBack() {
+  window.addEventListener('popstate', onPop);
+}
 
 function onPop() {
   const target = depthNow();
@@ -18,10 +22,6 @@ function onPop() {
 /** Opens a layer. `onClose` runs once, whichever way it is closed. Returns the function that closes it. */
 export function openLayer(onClose) {
   if (!window.history?.pushState) return onClose;
-  if (!listening) {
-    listening = true;
-    window.addEventListener('popstate', onPop);
-  }
   layers.push(onClose);
   window.history.pushState({ layer: layers.length }, '');
   return () => {

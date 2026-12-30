@@ -586,7 +586,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   .attach { min-height: 52px; }
   .attach > svg { flex-shrink: 0; }
   .attach.failed .attach-sub, .attach.partial .attach-sub { overflow-wrap: anywhere; }
-  .submission > summary, .report-group > summary { padding: 11px 0; }
+  .submission > summary, .report-group > summary { padding: 13px 0; }
   .report-group { padding: 0; }
   .report-group > .report-list { margin: 0 0 12px; }
   .report-list a { display: inline-block; padding: 12px 0; }
@@ -616,7 +616,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   .step-content { min-width: 0; }
   .check { min-height: 44px; }
   .check input { width: 22px; height: 22px; flex-shrink: 0; }
-  .field input, .field select, .course-picker-trigger, .course-picker-search { min-height: 44px; }
+  input:not([type=checkbox]), .course-picker-trigger { min-height: 44px; }
   .course-picker-item { min-height: 48px; }
   .course-picker-item > div:last-child { min-width: 0; overflow-wrap: anywhere; }
   .course-picker-list { overscroll-behavior: contain; }

@@ -30,8 +30,8 @@ function school(google) {
 }
 
 let copies = 0;
-async function open(use) {
-  const page = installPage();
+async function open(use, device) {
+  const page = installPage(device);
   const google = { log: [], slow: 0, answer: null };
   const realFetch = globalThis.fetch;
   globalThis.fetch = school(google);
@@ -259,4 +259,73 @@ test('signing in again keeps the chosen class for the same person, and clears it
   google.answer = null;
   await signIn();
   assert.equal(page.root.querySelector('.course-picker-trigger').textContent, 'All courses (2)');
+}));
+
+const onScreen = (page, name) => page.root.all((e) => e.classList.contains(name));
+const back = async (page) => { globalThis.history.back(); await page.pause(20); };
+
+test('on a phone: the classes first, then one class, and Back goes one step at a time', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => onScreen(page, 'course-card').length === 2);
+  assert.equal(onScreen(page, 'material').length, 0, 'the list shows classes, not their items');
+
+  page.button(/Beta/).click();
+  assert.match(page.text(), /Work of Beta/);
+  assert.doesNotMatch(page.text(), /Work of Alpha/);
+  onScreen(page, 'attach')[0].click();
+  assert.ok(page.body.querySelector('.modal'), 'the file is open');
+
+  await back(page);
+  assert.equal(page.body.querySelector('.modal'), null, 'Back closes the file');
+  assert.match(page.text(), /Work of Beta/, 'and the class stays');
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'Back again: the classes');
+  assert.deepEqual(page.questions, [], 'nothing was left, so nothing was asked');
+
+  page.button(/Alpha/).click();
+  onScreen(page, 'back-btn')[0].click();
+  await page.pause(20);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'the arrow does the same');
+  page.answers.push(false);
+  await back(page);
+  assert.equal(page.questions.length, 1, 'one more Back would lose the archive, so it asks');
+  assert.equal(onScreen(page, 'course-card').length, 2);
+}, { phone: true }));
+
+test('on a phone: a search looks in every class, and a file closed by its own button leaves Back as it was', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => onScreen(page, 'course-card').length === 2);
+  const search = page.root.all((e) => e.getAttribute('type') === 'search')[0];
+  search.value = 'work of';
+  await search.fire('input');
+  assert.match(page.text(), /Work of Alpha.*Work of Beta/s);
+  search.value = '';
+  await search.fire('input');
+
+  page.button(/Alpha/).click();
+  onScreen(page, 'attach')[0].click();
+  page.body.all((e) => e.classList.contains('modal-close'))[0].click();
+  await page.pause(20);
+  assert.equal(page.body.querySelector('.modal'), null);
+  assert.match(page.text(), /Work of Alpha/, 'the class is still open');
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'one Back leads to the classes');
+}, { phone: true }));
+
+test('on a computer: every class and item on one page, as before', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => /Work of Alpha.*Work of Beta/s.test(page.text()));
+  assert.equal(onScreen(page, 'course-card').length, 0);
 }));

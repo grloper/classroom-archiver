@@ -47,7 +47,7 @@ class Element extends Node {
 }
 
 /** Puts the page in place of Node's globals. `restore()` takes it away again. */
-export function installPage() {
+export function installPage({ phone = false } = {}) {
   const page = {
     questions: [], answers: [], saved: [], signIns: [], store: new Map(), listeners: {}, hash: '',
     /** What Google's window answers next: a token, an { error }, or nothing until `answerSignIn`. */
@@ -75,17 +75,33 @@ export function installPage() {
     set hash(value) {
       const next = value.startsWith('#') ? value : `#${value}`;
       if (next === page.hash) return;
-      page.hash = next;
-      setTimeout(() => page.listeners.hashchange?.forEach((l) => l()), 0);
-    }
+      visits.splice(at + 1, Infinity, { hash: next, state: null });
+      moveTo(at + 1);
+    },
+    replace(value) { visits[at] = { hash: value, state: null }; moveTo(at); }
+  };
+  // The pages behind the Back button. A step to another address also tells the app that the address changed.
+  const visits = [{ hash: '', state: null }];
+  let at = 0;
+  const moveTo = (next) => {
+    const moved = visits[next].hash !== page.hash;
+    at = next;
+    page.hash = visits[at].hash;
+    setTimeout(() => ['popstate', ...(moved ? ['hashchange'] : [])].forEach((type) => page.listeners[type]?.forEach((l) => l())), 0);
+  };
+  const history = {
+    get state() { return visits[at].state; },
+    pushState(state) { visits.splice(at + 1, Infinity, { hash: page.hash, state }); at += 1; },
+    go(steps) { if (visits[at + steps]) setTimeout(() => moveTo(at + steps), 0); },
+    back() { this.go(-1); }
   };
   const { setTimeout: realTimeout } = globalThis;
   const globals = {
     // A page is closed long before some of its timers end; they must not keep the tests running.
     setTimeout: (act, ms) => { const timer = realTimeout(act, ms); if (ms > 1000) timer.unref(); return timer; },
-    Node, document, google, location, window: globalThis,
+    Node, document, google, location, history, window: globalThis,
     localStorage: { getItem: (k) => page.store.get(k) ?? null, setItem: (k, v) => page.store.set(k, String(v)) },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (query) => ({ matches: phone && query.includes('max-width') }),
     addEventListener: (type, listener) => (page.listeners[type] ||= []).push(listener),
     confirm: (question) => { page.questions.push(question); return page.answers.shift() ?? true; }
   };

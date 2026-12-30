@@ -5,7 +5,7 @@ import { toast } from './toast.js';
 import { renderLanding } from './landing.js';
 import { renderScraper } from './scraperView.js';
 import { renderViewer } from './viewer.js';
-import { openLayer, dropLayers } from './back.js';
+import { listenForBack, openLayer, dropLayers } from './back.js';
 import { hasUnmarkedWork } from '../archive/format.js';
 import { importFile, importFromUrl, importFromShareData } from '../archive/importer.js';
 import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
@@ -20,6 +20,7 @@ export function startApp(rootEl) {
   appRoot = rootEl;
   initTheme();
   mount(appRoot, [renderTopbar(), (contentRoot = el('div', { class: 'content' }))]);
+  listenForBack();
   window.addEventListener('hashchange', route);
   // A fresh archive lives only in this tab until it is saved.
   window.addEventListener('beforeunload', (e) => {
