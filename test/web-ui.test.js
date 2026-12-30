@@ -262,6 +262,14 @@ test('signing in again keeps the chosen class for the same person, and clears it
 }));
 
 const onScreen = (page, name) => page.root.all((e) => e.classList.contains(name));
+const archiveBoth = async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => /Alpha/.test(page.text()) && onScreen(page, 'viewer').length === 1);
+};
 const back = async (page) => { globalThis.history.back(); await page.pause(20); };
 
 test('on a phone: the classes first, then one class, and Back goes one step at a time', () => open(async (page) => {
@@ -367,5 +375,59 @@ test('a link to an archive: Back leaves it instead of opening it again, and its 
   await back(page);
   assert.match(page.text(), /Open an archive/);
   assert.equal(google.log.length, asked, 'nothing was loaded again');
+}, { phone: true }));
+
+test('on a phone: Back ends a search over all classes, and only then leaves', () => open(async (page) => {
+  await archiveBoth(page);
+  const search = page.root.all((e) => e.getAttribute('type') === 'search')[0];
+  for (const text of ['w', 'work of beta']) { search.value = text; await search.fire('input'); }
+  onScreen(page, 'attach')[0].click();
+  await back(page);
+  assert.equal(page.body.querySelector('.modal'), null);
+  assert.equal(search.value, 'work of beta', 'the file closed, the search stays');
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2);
+  assert.equal(search.value, '');
+  assert.deepEqual(page.questions, []);
+
+  search.value = 'x';
+  await search.fire('input');
+  search.value = '';
+  await search.fire('input');
+  page.answers.push(false);
+  await back(page);
+  await page.pause(20);
+  assert.equal(page.questions.length, 1, 'emptied by hand: the next Back means the page, not nothing');
+}, { phone: true }));
+
+test('turned to a phone while a file is open: Back closes the file, then the class', () => open(async (page) => {
+  await archiveBoth(page);
+  onScreen(page, 'course-item').find((e) => /Beta/.test(e.textContent)).click();
+  onScreen(page, 'attach')[0].click();
+  page.turn(true);
+  assert.ok(page.body.querySelector('.modal'));
+  await back(page);
+  assert.equal(page.body.querySelector('.modal'), null);
+  assert.match(page.text(), /Work of Beta/);
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2);
+  assert.deepEqual(page.questions, []);
+}));
+
+test('Cancel is asked once, also when Back leads to a class that was open before', () => open(async (page) => {
+  await archiveBoth(page);
+  page.button(/Alpha/).click();
+  page.button(/Export/).click();
+  page.answers.push(true);
+  await page.go('#/scrape');
+  await page.signIn();
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.questions.length = 0;
+  page.answers.push(false, false, false, false);
+  await back(page);
+  await page.pause(100);
+  assert.equal(page.questions.length, 1);
+  assert.match(page.text(), /Open and save it/, 'the new archive is still here');
 }, { phone: true }));
 

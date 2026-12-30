@@ -23,6 +23,7 @@ export function renderViewer(loaded) {
   const collapsedTopics = new Set();
   let allTopicsCollapsed = false;
   let leaveCourse = null; // Phone: closes the class on screen.
+  let leaveSearch = null; // Phone: ends a search or a filter over all classes.
   const chips = []; // [button, is it on?]
   let listScroll = 0; // Phone: where the list of classes was left.
 
@@ -41,6 +42,7 @@ export function renderViewer(loaded) {
     'aria-label': 'Search',
     oninput: () => {
       filters.query = searchInput.value;
+      noteSearch();
       renderContent();
     }
   });
@@ -98,7 +100,7 @@ export function renderViewer(loaded) {
   ]);
 
   function chip(label, onToggle, isActive) {
-    const node = el('button', { class: 'chip', onClick: () => { onToggle(); node.classList.toggle('active'); renderContent(); } }, label);
+    const node = el('button', { class: 'chip', onClick: () => { onToggle(); node.classList.toggle('active'); noteSearch(); renderContent(); } }, label);
     if (isActive()) node.classList.add('active');
     chips.push([node, isActive]);
     return node;
@@ -117,12 +119,31 @@ export function renderViewer(loaded) {
     filters.courseId = id;
   }
 
+  const isNarrowed = () => Boolean(filters.query.trim() || filters.types.length || filters.providers.length || filters.downloadedOnly);
+
+  function clearFilters() {
+    Object.assign(filters, emptyFilters(), { courseId: selectedCourseId });
+    searchInput.value = '';
+    for (const [node, isActive] of chips) node.classList.toggle('active', isActive());
+  }
+
+  /** A search over the list of classes is one step of Back, like in Google's apps. */
+  function noteSearch() {
+    if (leaveSearch || !isPhone() || selectedCourseId !== null || !isNarrowed()) return;
+    leaveSearch = openLayer(({ byBack }) => {
+      leaveSearch = null;
+      if (isNarrowed()) {
+        clearFilters();
+        renderContent();
+        toTop();
+      } else if (byBack) window.history.back(); // The search was already emptied by hand: this press means the page.
+    });
+  }
+
   /** Back to the list as it was: a search or a filter made inside a class ends with it. */
   function showList() {
     leaveCourse = null;
-    Object.assign(filters, emptyFilters());
-    searchInput.value = '';
-    for (const [node, isActive] of chips) node.classList.toggle('active', isActive());
+    clearFilters();
     selectCourse(null);
     renderSidebar();
     renderContent();
@@ -293,8 +314,7 @@ export function renderViewer(loaded) {
       if (report) nodes.push(report);
       nodes.push(statRow(counts, loaded.hasFiles));
     }
-    const narrowed = filters.query.trim() || filters.types.length || filters.providers.length || filters.downloadedOnly;
-    const listOnly = isPhone() && selectedCourseId === null && !narrowed;
+    const listOnly = isPhone() && selectedCourseId === null && !isNarrowed();
     root.classList.toggle('course-list', listOnly);
     if (listOnly) {
       nodes.push(el('div', { class: 'course-cards' }, filtered.courses.map(courseCard)));
@@ -470,7 +490,7 @@ export function renderViewer(loaded) {
   renderContent();
   // Turned sideways or resized: the same place, laid out for the new width.
   onPhoneChange(root, () => {
-    if (isPhone() && selectedCourseId !== null) leaveCourse ??= openLayer(showList);
+    if (isPhone() && selectedCourseId !== null) leaveCourse ??= openLayer(showList, { under: true });
     if (selectedTopicId) expandedSidebarCourses.add(selectedCourseId);
     renderSidebar();
     renderContent();

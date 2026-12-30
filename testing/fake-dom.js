@@ -7,6 +7,7 @@ class Node {
   get firstChild() { return this.childNodes[0] || null; }
   append(...nodes) { nodes.forEach((n) => this.appendChild(n)); }
   appendChild(node) { node.remove(); this.childNodes.push(node); node.parent = this; return node; }
+  get isConnected() { let top = this; while (top.parent) top = top.parent; return Boolean(top.isPage); }
   removeChild(node) { this.childNodes = this.childNodes.filter((n) => n !== node); node.parent = null; return node; }
   remove() { this.parent?.removeChild(this); }
   get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
@@ -45,6 +46,9 @@ class Element extends Node {
   get shown() { for (let n = this; n; n = n.parent) if (n.style?.display === 'none') return false; return true; }
   focus() {} select() {} scrollTo() {}
 }
+
+/** Whoever wants to know that the screen was turned; the app's modules live longer than one page. */
+const turned = new Set();
 
 /** Puts the page in place of Node's globals. `restore()` takes it away again. */
 export function installPage({ phone = false } = {}) {
@@ -91,6 +95,7 @@ export function installPage({ phone = false } = {}) {
   };
   const history = {
     get state() { return visits[at].state; },
+    replaceState(state) { visits[at] = { hash: page.hash, state }; },
     pushState(state) { visits.splice(at + 1, Infinity, { hash: page.hash, state }); at += 1; },
     go(steps) { if (visits[at + steps]) setTimeout(() => moveTo(at + steps), 0); },
     back() { this.go(-1); }
@@ -101,7 +106,7 @@ export function installPage({ phone = false } = {}) {
     setTimeout: (act, ms) => { const timer = realTimeout(act, ms); if (ms > 1000) timer.unref(); return timer; },
     Node, document, google, location, history, window: globalThis,
     localStorage: { getItem: (k) => page.store.get(k) ?? null, setItem: (k, v) => page.store.set(k, String(v)) },
-    matchMedia: (query) => ({ matches: phone && query.includes('max-width') }),
+    matchMedia: (query) => ({ get matches() { return phone && query.includes('max-width'); }, addEventListener: (_, act) => turned.add(act) }),
     addEventListener: (type, listener) => (page.listeners[type] ||= []).push(listener),
     confirm: (question) => { page.questions.push(question); return page.answers.shift() ?? true; }
   };
@@ -112,7 +117,9 @@ export function installPage({ phone = false } = {}) {
   URL.revokeObjectURL = () => {};
 
   page.root = document.createElement('div');
+  page.root.isPage = true;
   page.body = document.body;
+  page.turn = (toPhone) => { phone = toPhone; turned.forEach((act) => act()); };
   page.text = () => page.root.textContent;
   page.button = (label) => [page.root, page.body].flatMap((r) => r.all((e) => e.tag === 'button' && label.test(e.textContent) && e.shown))[0];
   page.pause = (ms = 5) => new Promise((resolve) => { setTimeout(resolve, ms); });
