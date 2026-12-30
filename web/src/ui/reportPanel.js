@@ -18,7 +18,8 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
  */
 export function renderReport(archive, { integrity = null, open = false } = {}) {
   const { report, graph } = archive;
-  const { totals, problems } = summarize(graph);
+  const { totals, problems, fromFolders } = summarize(graph);
+  const orphans = (graph.courses || []).flatMap((c) => c.topics || []).flatMap((t) => t.materials || []).filter((m) => m.synthetic).length;
   const badLists = (report?.lists || []).filter((l) => l.state === 'failed' || l.state === 'partial');
   const broken = integrity ? integrity.missing.length + integrity.damaged.length : 0;
   if (!report && !broken && !integrity?.truncated) return null; // Older archives carry no report.
@@ -35,6 +36,10 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
     ? `${plural(report.in_archive.items, 'item')} and ${plural(report.in_archive.attachments, 'attachment')}` +
       (report.counts_match ? ', the same numbers Google returned.' : `. Google returned ${report.from_google.items} and ${report.from_google.attachments}: please run the archive again.`)
     : '';
+  const extra = [
+    fromFolders ? plural(fromFolders, 'file') + ' found inside Drive folders' : '',
+    orphans ? 'your work on ' + plural(orphans, 'assignment that is gone', 'assignments that are gone') : ''
+  ].filter(Boolean).join(' and ');
   const states = [
     [totals.complete + totals.folder, 'saved'], [totals.partial, 'partly saved'], [totals.link_only, 'kept as links'],
     [totals.failed, 'not saved'], [totals.not_asked + totals.pending, 'not downloaded']
@@ -69,7 +74,7 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
       icon(good ? 'check' : 'info', { size: 20 }),
       el('div', {}, [
         el('div', { class: 'report-title' }, headline),
-        el('div', { class: 'small' }, [numbers, states].filter(Boolean).join(' ')),
+        el('div', { class: 'small' }, [numbers, extra && `Also here: ${extra}.`, states].filter(Boolean).join(' ')),
         integrity?.ok && !broken ? el('div', { class: 'small' }, `${plural(integrity.ok, 'file')} checked in this .zip${integrity.unchecked ? '' : ', all identical to what was downloaded'}.`) : null
       ])
     ]),

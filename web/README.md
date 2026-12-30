@@ -5,7 +5,8 @@ content entirely in the browser. Deployed to GitHub Pages from this folder.
 
 - **No framework, no bundler.** Plain HTML + CSS + native ES modules.
 - **No server.** Google auth uses Google Identity Services (browser token flow);
-  Classroom/Drive are called directly with `fetch`; exports are built with JSZip.
+  Classroom/Drive are called directly with `fetch`; the `.zip` is written and
+  read by our own `src/util/zip.js` (no library, no size limit of 4 GB).
 - **Private by default.** Data is processed locally; nothing is uploaded.
 
 ## Run it locally
@@ -37,9 +38,27 @@ Leave it blank to let each user paste their own. The Client ID is not a secret.
 
 ## Data format
 
-The archive `graph` is byte-for-byte the shape of the CLI engine’s
-`output/master_index.json`, so files from either tool open in this viewer. See
-`src/archive/format.js`.
+The archive `graph` keeps the shape of the CLI engine’s
+`output/master_index.json`, so files from either tool open in this viewer, and
+so do archives made by earlier versions. See `src/archive/format.js`.
+
+A `.zip` holds:
+
+| File | What it is |
+| --- | --- |
+| `files/…` | The files, by course, topic and item |
+| `manifest.json` | All text, dates, links and grades, plus Google’s own answers |
+| `REPORT.txt` | What Google returned, what is here, and what is not and why |
+| `CHECKSUMS.sha256` | A SHA-256 of every file (`sha256sum -c CHECKSUMS.sha256`) |
+
+## What is promised
+
+- **Nothing goes missing silently.** Every item and attachment Google returns is
+  in the archive. One that could not be saved says why and what to do.
+- **Same classroom, same archive.** Order, names and paths do not depend on the
+  order or speed of Google’s answers. Only the time in `meta` changes.
+- **Files are checked** against Google’s checksum when they arrive, when the
+  `.zip` is written, and again when it is opened.
 
 ## Tests
 
@@ -47,6 +66,6 @@ The pure modules (normalize, format, filters, base64, hash) are dependency-free
 and unit-tested in Node:
 
 ```bash
-node --test test/web-archive.test.js   # from the repo root
+node --test test/web-*.test.js         # from the repo root
 npm run check:web                      # syntax-check every web module
 ```

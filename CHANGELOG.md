@@ -1,5 +1,41 @@
 # Changelog
 
+## v2.1.0 - Complete, Checked, Repeatable Archives
+
+### Fixed: data that used to go missing without a word
+
+- One failed page of a list emptied the whole course. Now what was read is kept,
+  the list is tried again, and the report names it if Google still refuses.
+- Items whose topic could not be read vanished. They are now under
+  “Topic name not available”.
+- Two files with the same name in one item overwrote each other.
+- “Too many requests” answers and dropped connections were treated as final.
+  They are now retried, and a dropped download continues where it stopped.
+- A sign-in that ended after an hour ended the run. The page now asks for one
+  click and goes on.
+- Links and videos were counted as downloaded files.
+- Submission videos, Gemini Gems, NotebookLM notebooks and kinds Google adds
+  later were dropped (also in the local engine).
+
+### Added
+
+- A report in the app and in `REPORT.txt`: what Google returned, what is in the
+  archive, and every item that is not, with the reason and what to do.
+- **Try the failed again**, **Stop** / **Continue**, and continuing from an
+  earlier `.zip`, all without downloading again what is already saved.
+- Text, grades, answers, question choices, due dates, announcements, drafts for
+  teachers, files inside linked folders, Google’s own raw answers, and an Office
+  copy beside each Docs and Slides PDF.
+- A SHA-256 for every file, checked when the `.zip` is written and when opened. A
+  cut or damaged `.zip` still opens and says exactly what is missing.
+- The same classroom always gives the same names, order and content.
+- `.zip` files larger than 4 GB. JSZip is no longer loaded from the network.
+
+### Safer
+
+- Saved files that contain web code are never run inside the page.
+- Share links leave out grades, your own work and your account.
+
 ## v2.0.0 - Zero-Setup Web App
 
 - Added a static, no-build **web app** in `web/` that runs entirely in the browser

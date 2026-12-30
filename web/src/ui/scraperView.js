@@ -131,6 +131,12 @@ export function renderScraper(handlers) {
     }
   }
 
+  // Waits can last a minute; without a word the page would look stuck.
+  let sayWait = null;
+  session.onWait = (ms, limited) => {
+    if (ms >= 4000) sayWait?.(`${limited ? 'Google asked us to slow down' : 'Google is not answering'}. Trying again in ${Math.round(ms / 1000)} seconds…`);
+  };
+
   /** Google opens its window only after a click, so when the hour is up we ask for one and wait. */
   session.onNeedClick = (ask) => new Promise((resolve) => {
     const problem = el('div', { class: 'small' });
@@ -207,6 +213,7 @@ export function renderScraper(handlers) {
       logEl.appendChild(el('div', { class: cls, dir: 'auto' }, msg));
       logEl.scrollTop = logEl.scrollHeight;
     };
+    sayWait = (message) => log(message);
     let counter = null; // One line that counts, instead of a line per file.
 
     try {
@@ -240,7 +247,8 @@ export function renderScraper(handlers) {
       const loaded = new LoadedArchive(archive, fileMap);
       loaded.fresh = true;
 
-      log(`Done: ${archive.meta.counts.courses} courses, ${archive.meta.counts.materials} items, ${archive.meta.counts.files} files.`, 'l-ok');
+      const { in_archive: kept, files } = archive.report;
+      log(`Done: ${kept.courses} courses, ${kept.items} items, ${kept.attachments} attachments, ${files} files.`, 'l-ok');
       mount(runBtn, [icon('refresh', { size: 17 }), 'Run again']);
 
       const gaps = summarize(archive.graph).totals.failed + archive.report.lists.filter((l) => l.state === 'failed' || l.state === 'partial').length;
@@ -267,6 +275,7 @@ export function renderScraper(handlers) {
     } finally {
       running = false;
       stopper = null;
+      sayWait = null;
       stopBtn.style.display = 'none';
       clickBox.style.display = 'none';
       runBtn.disabled = false;

@@ -120,7 +120,7 @@ const time = (n) => new Date(Date.UTC(2026, 0, 1, 8, 0, n * 60)).toISOString();
 const many = Array.from({ length: 57 }, (_, i) => ({
   id: `m${String(i).padStart(3, '0')}`, title: i % 3 ? 'תרגיל' : `תרגיל ${i}`, description: `הוראות לתרגיל ${i}\nשורה שנייה עם “מרכאות” ו־🧪`,
   topicId: ['t1', 't2', 't3'][i % 3], creationTime: time(Math.floor(i / 2)), updateTime: time(100 - i), state: 'PUBLISHED', workType: 'ASSIGNMENT',
-  alternateLink: `https://classroom.google.com/c/1/a/${i}`, materials: i % 5 === 0 ? [drive('same1'), drive('same2')] : undefined
+  alternateLink: `https://classroom.google.com/c/course-1/a/${i}`, materials: i % 5 === 0 ? [drive('same1'), drive('same2')] : undefined
 }));
 
 const bio = {

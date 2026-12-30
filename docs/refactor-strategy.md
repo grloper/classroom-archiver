@@ -103,7 +103,8 @@ web/
     archive/                    # ── EXPORT/IMPORT SERIALIZER ──
       format.js                 #   canonical format, graph builder, share codec  ⇐ storage/database.js#getCoursesGraph
       exporter.js               #   .zip / .json / share link  ⇐ storage/exporter.js
-      importer.js               #   load .zip / .json / URL / link
+      importer.js               #   load .zip / .json / URL / link, check every file
+      report.js                 #   what Google returned, what is here, what is not and why
     ui/                         # ── UI DASHBOARD / VIEWER ──
       app.js                    #   router, top bar, export/share menus
       landing.js                #   drop-to-open + demo + start-scrape
@@ -112,7 +113,7 @@ web/
       preview.js                #   inline file preview (image/pdf/video/audio)
       filters.js                #   pure search/filter over the graph
       theme.js, toast.js        #   light/dark + notifications
-    util/                       #   dom, format, paths, hash, base64, vendor loader
+    util/                       #   dom, format, paths, hash, checksum, base64, zip
   sample/demo-archive.json      #   instant, no-login demo
 ```
 
@@ -159,7 +160,7 @@ keeps every core module dependency-free and unit-testable in Node.
 
 - Everything runs in the browser. Course data, tokens, and files are **never
   sent to any server we control** — GIS talks to Google, `fetch` talks to
-  Google, and exports are generated locally with `JSZip`.
+  Google, and exports are generated locally by `web/src/util/zip.js`.
 - Inline **share links strip local file paths** and keep only public metadata +
   source links, so a link can’t leak a file that lives only on your disk.
 - The access token is short-lived and held in memory only; “Sign out” revokes it.

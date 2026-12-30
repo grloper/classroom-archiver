@@ -62,9 +62,39 @@ setup below (about 2 minutes, free).
    **Sign in with Google**. Approve the read-only permissions.
 3. Optionally paste a single **Classroom URL** to archive just that course, and
    choose whether to **download attached Drive files**.
-4. Click **Start archiving**. Watch the progress log.
-5. When it finishes, click **Open in viewer** to browse it, then use **Export**
-   (top-right) to save a `.zip` (with files) or a `.json` (metadata only).
+4. Click **Start archiving**. Watch the progress log. **Stop** keeps what was
+   read, and **Continue** goes on from there.
+5. When it finishes you get a **report**: how much Google returned, how much is
+   in the archive, and every file that could not be saved, with the reason.
+6. Click **Open and save it**, then **Export → Download .zip**. Until you do, the
+   archive exists only in that browser tab.
+
+Google’s sign-in lasts about an hour. If it ends in the middle, the page asks
+you to click once and then continues; nothing is read twice.
+
+### Files you have no permission for
+
+No app can download a file that Google does not let your account open. The
+archive keeps the file’s name, its place and its link, and the report says why:
+
+| The report says | What to do |
+| --- | --- |
+| Not shared with this account, or does not exist | Open the link and press **Request access**, or ask the teacher to share it |
+| Viewing is allowed, downloading is off | Ask the owner to turn on “Viewers can download” |
+| Too many people downloaded it lately | Try again tomorrow |
+| Flagged as malware | Ask the owner for a clean copy |
+
+After the owner has fixed it, press **Try the failed again**. On another day,
+press **Continue from it** beside “Have an earlier .zip of these classes?” and
+choose the archive you saved: what is already in it is not downloaded again.
+
+### What Google does not give to any app
+
+- Class comments and private comments.
+- The order a teacher made by dragging items. Items are sorted from newest to
+  oldest.
+- Answers given inside Google Forms.
+- Items the teacher deleted.
 
 ---
 
@@ -102,8 +132,11 @@ From the viewer, click **Share** (top-right):
   connection and disable content blockers for the site.
 - **Sign-in works but nothing loads.** The site’s origin must be in the OAuth
   client’s **Authorized JavaScript origins** (exact scheme + host + port).
-- **A few files say “unavailable.”** Some Drive items restrict downloading;
-  those are skipped and noted, and still appear as links in the archive.
+- **Some files say “Not saved.”** See *Files you have no permission for* above.
+- **The report says “Damaged” or “Missing from this .zip”.** The `.zip` itself was
+  cut or changed after it was saved. Use another copy.
+- **A school account cannot sign in at all.** The school’s Google administrator
+  decides which apps may read Classroom, and only they can allow this one.
 
 ---
 

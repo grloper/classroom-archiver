@@ -222,7 +222,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 }
 .course-item:hover { background: var(--bg-sunken); color: var(--text); }
 .course-item.active { background: var(--primary-soft); color: var(--primary-strong); border-color: var(--primary); }
-.course-item .ci-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.course-item .ci-name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .course-item .ci-count { font-size: 11px; color: var(--text-faint); }
 .ci-toggle { display: grid; place-items: center; color: var(--text-faint); width: 18px; height: 18px; border-radius: 4px; }
 .ci-toggle:hover { background: var(--bg-sunken); color: var(--text); }
@@ -314,7 +314,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 }
 .attach.downloaded .attach-ic { background: var(--success-soft); color: var(--success); }
 .attach-info { flex: 1; min-width: 0; }
-.attach-name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-name { text-align: left; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-sub { font-size: 11.5px; color: var(--text-faint); display: flex; gap: 6px; }
 
 /* ---------- Empty / states ---------- */
@@ -343,7 +343,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .modal-head {
   display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border);
 }
-.modal-head .m-title { flex: 1; font-weight: 650; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal-head .m-title { flex: 1; text-align: left; font-weight: 650; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-body { flex: 1; overflow: auto; background: var(--bg-sunken); display: grid; place-items: center; min-height: 240px; }
 .modal-body img, .modal-body video { max-width: 100%; max-height: 78vh; display: block; }
 .modal-body iframe { width: 100%; height: 78vh; border: 0; background: #fff; }
@@ -490,6 +490,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .report-list { margin: 8px 0 0; padding-inline-start: 20px; max-height: 340px; overflow: auto; }
 .report-list li { margin-bottom: 10px; font-size: 14px; overflow-wrap: anywhere; }
 .report-name { font-weight: 600; }
+.report-name, .report-list .muted { text-align: left; }
 .attach.failed { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .attach.failed .attach-ic { background: var(--danger-soft); color: var(--danger); }
 .attach.partial .attach-ic { background: var(--warning-soft); color: var(--warning); }

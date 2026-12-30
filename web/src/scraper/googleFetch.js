@@ -61,7 +61,7 @@ const GOOGLE_HOST = /(^|\.)(googleapis\.com|google\.com|googleusercontent\.com)$
 
 export async function googleFetch(session, url, options = {}) {
   if (!GOOGLE_HOST.test(new URL(url).hostname)) throw new GoogleApiError('Refused to send the sign-in to a non-Google address.');
-  const { responseType = 'json', retries = 7, signal, headers = {}, method = 'GET', stallMs = 120_000 } = options;
+  const { responseType = 'json', retries = 5, signal, headers = {}, method = 'GET', stallMs = 120_000 } = options;
   const wait = session.sleep || sleep;
   const received = { parts: [], size: 0 }; // survives retries, so a dropped download continues
   let attempt = 0;
@@ -118,12 +118,14 @@ export async function googleFetch(session, url, options = {}) {
 
     const limited = failure.status === 429 || (failure.status === 403 && RATE_REASONS.has(failure.reason));
     const retryable = failure.retry || limited || failure.status === 0 || RETRY_STATUS.has(failure.status);
-    if (!retryable || attempt >= retries) throw failure;
+    // A spent quota refills within a minute or two, so it is worth waiting longer for.
+    if (!retryable || attempt >= retries + (limited && retries ? 2 : 0)) throw failure;
 
     const backoff = Math.min(1000 * 2 ** attempt, MAX_WAIT) + Math.floor(Math.random() * 400);
     const delay = Math.min(Math.max(backoff, failure.waitMs || 0), MAX_WAIT * 2);
     attempt += 1;
     if (limited) pausedUntil.set(session, Date.now() + delay);
+    session.onWait?.(delay, limited);
     await wait(delay, signal);
   }
 }

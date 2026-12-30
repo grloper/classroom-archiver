@@ -12,7 +12,8 @@ import { createHash } from 'node:crypto';
 import { install, world, ME } from '../testing/fake-classroom.js';
 import { scrapeClassroom, cacheFromArchive } from '../web/src/scraper/scrapeEngine.js';
 import { googleFetch } from '../web/src/scraper/googleFetch.js';
-import { extractDriveFileId, extractAttachments, normalizeCourseWork } from '../web/src/scraper/normalize.js';
+import { extractDriveFileId as webDriveId, extractAttachments as webAttachments, normalizeCourseWork } from '../web/src/scraper/normalize.js';
+import * as engineParser from '../src/parsers/classroom.js';
 import { GoogleSession } from '../web/src/scraper/googleAuth.js';
 import { explain } from '../web/src/scraper/reasons.js';
 import { assembleArchive, buildGraph, makeShareable, encodeSharePayload, decodeSharePayload } from '../web/src/archive/format.js';
@@ -395,7 +396,10 @@ test('requests: waits grow, a quiet connection is cut, the token goes only to Go
   }
 });
 
-test('attachments: every known shape, and unknown ones are kept', () => {
+for (const [tool, extractAttachments, extractDriveFileId] of [
+  ['web app', webAttachments, webDriveId],
+  ['local engine', engineParser.extractAttachments, engineParser.extractDriveFileId]
+]) test(`attachments in the ${tool}: every known shape, and unknown ones are kept`, () => {
   const kinds = extractAttachments([
     { driveFile: { driveFile: { id: 'd' } } }, { youtubeVideo: { id: 'y' } }, { youTubeVideo: { id: 'y' } }, { link: { url: 'https://a.example' } },
     { form: { formUrl: 'https://f' } }, { gem: { id: 'g' } }, { notebook: { id: 'n' } }, { future: { title: 'x' } }, {}
