@@ -126,6 +126,8 @@ async function show(width, zip) {
   frame.src = app + start;
   await new Promise((done) => { frame.onload = done; document.getElementById('phones').append(frame); });
   const win = frame.contentWindow;
+  // A phone's scroll bar lies over the page and takes no room.
+  win.document.head.append(Object.assign(win.document.createElement('style'), { textContent: '::-webkit-scrollbar{display:none}' }));
   await wait(600);
   if (zip) {
     const input = win.document.querySelector('.dropzone input');
