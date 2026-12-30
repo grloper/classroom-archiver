@@ -57,7 +57,12 @@ async function open(width, hash) {
   return page;
 }
 
-const zipOf = (page) => until('a .zip', () => page.saved.find((b) => /zip/.test(b.type)));
+/** The saved .zip, copied out of its frame: a Blob cannot be read any more once its frame is gone. */
+async function zipOf(page) {
+  const blob = await until('a .zip', () => page.saved.find((b) => /zip/.test(b.type)));
+  return new Blob([await blob.arrayBuffer()], { type: blob.type });
+}
+
 const read = async (zip, name) => (await zip.entries.find((e) => e.name === name).blob()).text();
 const things = (page) => page.all('.stat, .stats > *').map((n) => n.textContent).join(' ') || page.all('.course-card').length;
 async function manifest(blob) {
