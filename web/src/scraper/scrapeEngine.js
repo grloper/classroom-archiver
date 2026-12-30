@@ -106,37 +106,43 @@ export async function scrapeClassroom({
   return { entities, files, lists, google, cache };
 }
 
-/** Reads a list, unless an earlier try read it whole (`anew` reads it all the same, and says when that fails). Tries that got only a part add up. */
-async function readOnce(cache, key, fn, signal, { anew = false } = {}) {
-  if (!anew && cache.lists.has(key)) return { outcome: cache.lists.get(key), again: true };
+/**
+ * Reads a list, unless an earlier try read it whole. Tries that got only a part
+ * add up. `anew` reads it all the same, and says when that fails. `asked` tells
+ * lists apart that depend on another list: rubrics are read per assignment.
+ */
+async function readOnce(cache, key, fn, signal, { anew = false, asked = '' } = {}) {
+  const whole = `${key}/${asked}`;
+  if (!anew && cache.lists.has(whole)) return { outcome: cache.lists.get(whole), again: true };
   let outcome = await readList(fn, signal);
   // Google may keep rubrics to teachers. That is its answer, not a failure of ours.
   if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
   if (outcome.code === 'rubrics_some') outcome.state = 'partial';
   const earlier = cache.best.get(key);
   if (earlier && outcome.state !== 'complete' && !(anew && outcome.state === 'failed')) outcome = joinLists(earlier, outcome);
-  if (['complete', 'partial'].includes(outcome.state)) cache.best.set(key, outcome);
-  if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
+  if (['complete', 'partial'].includes(outcome.state)) cache.best.set(key, asked ? { ...outcome, state: 'partial' } : outcome);
+  if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(whole, outcome);
   return { outcome, again: false };
 }
 
 const idOf = (entry) => entry.id ?? entry.topicId ?? entry.userId ?? `${entry.courseWorkId}/${entry.rubric?.id}`;
 
-/** Everything two tries at a list got, in the newer version. Without anything new, the earlier answer stands. */
+/** Everything two tries at a list got, each entry in its newer version. */
 function joinLists(earlier, now) {
+  const newer = new Map(now.items.map((entry) => [idOf(entry), entry]));
   const old = new Set(earlier.items.map(idOf));
   const more = now.items.filter((entry) => !old.has(idOf(entry)));
-  if (!more.length && earlier.count >= now.count) return earlier;
-  const newer = new Map(now.items.map((entry) => [idOf(entry), entry]));
   const items = [...earlier.items.map((entry) => newer.get(idOf(entry)) || entry), ...more];
-  return { ...now, items, count: items.length, received: items.length };
+  if (earlier.state === 'complete' && !more.length) return { ...earlier, items };
+  if (items.length === now.items.length) return now;
+  return { ...now, state: 'partial', items, count: items.length, received: items.length };
 }
 
 async function readCourse({ session, course, me, signal, cache, entities, google, lists, warn }) {
   let teaching = false;
-  const read = async (list, fn) => {
+  const read = async (list, fn, asked) => {
     const key = `${course.id}/${list}/${teaching ? 'teacher' : 'student'}`;
-    const { outcome, again } = await readOnce(cache, key, fn, signal);
+    const { outcome, again } = await readOnce(cache, key, fn, signal, { asked });
     if (!again && !['complete', 'not_asked'].includes(outcome.state)) {
       warn(`${list} in “${course.name || course.id}”: ${outcome.state === 'failed' ? 'could not be read' : `only ${outcome.count} could be read`}. ${outcome.reason}`);
     }
@@ -166,7 +172,7 @@ async function readCourse({ session, course, me, signal, cache, entities, google
   const graded = work.filter((item) => !item.workType || item.workType === 'ASSIGNMENT').map((item) => item.id);
   const rubrics = new Map();
   if (graded.length) {
-    const found = await read('Rubrics', () => listRubrics(session, course.id, graded, { signal }));
+    const found = await read('Rubrics', () => listRubrics(session, course.id, graded, { signal }), graded.join());
     for (const { courseWorkId, rubric } of found) rubrics.set(courseWorkId, rubric);
   }
 

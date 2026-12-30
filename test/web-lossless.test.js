@@ -1042,6 +1042,42 @@ test('what two tries at a list got adds up, and a new class is never dropped', a
   }
 });
 
+test('a retry asks for the rubrics of assignments it only now found, and takes the newer text', async () => {
+  let round = 1;
+  const google = install(tiny([], (url) => {
+    const one = { id: 'w1', title: round === 1 ? 'old' : 'edited', creationTime: WHEN, workType: 'ASSIGNMENT' };
+    if (url.pathname.endsWith('/courseWork')) {
+      if (!url.searchParams.get('pageToken')) return reply({ courseWork: [one], nextPageToken: 'p2' });
+      return round < 3 ? refuse(503, 'backendError') : reply({ courseWork: [{ ...one, id: 'w2' }] });
+    }
+    const work = /courseWork\/(w\d)\/rubrics$/.exec(url.pathname)?.[1];
+    if (work) return round === 4 && work === 'w1' ? refuse(503, 'backendError') : reply({ rubrics: [{ id: `r-${work}`, criteria: [] }] });
+    return null;
+  }));
+  try {
+    const session = fakeSession(google);
+    const seen = (scraped) => scraped.entities.materials.map((m) => [m.id.split(':').pop(), m.title, Boolean(m.rubric)]).sort();
+    const one = await scrapeClassroom({ session });
+    assert.deepEqual(seen(one), [['w1', 'old', true]]);
+    round = 2;
+    const two = await scrapeClassroom({ session, cache: one.cache });
+    assert.deepEqual(seen(two), [['w1', 'edited', true]]);
+    round = 3;
+    const three = await scrapeClassroom({ session, cache: two.cache });
+    assert.deepEqual(seen(three), [['w1', 'edited', true], ['w2', 'edited', true]]);
+    assert.equal(assembleArchive(three, { generatedAt: WHEN }).report.complete, true);
+
+    round = 1;
+    const first = await scrapeClassroom({ session });
+    round = 4; // Now everything is listed, but the rubric that was read before is refused.
+    const last = await scrapeClassroom({ session, cache: first.cache });
+    assert.deepEqual(seen(last)[0], ['w1', 'edited', true]);
+    assert.equal(last.lists.find((l) => l.list === 'Rubrics').state, 'partial');
+  } finally {
+    google.restore();
+  }
+});
+
 test('half a document in an earlier archive and the other half now make a whole one', async () => {
   let wanted = 'application/pdf';
   const google = install(tiny([driveFile('doc')], (url, ctx) => {
