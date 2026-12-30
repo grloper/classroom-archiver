@@ -139,7 +139,7 @@ export function renderViewer(loaded) {
     return el('button', { class: 'course-card', dir: 'auto', onClick: () => openCourse(course.id) }, [
       el('span', { class: 'cc-name' }, course.name || 'Untitled course'),
       about ? el('span', { class: 'cc-about' }, about) : null,
-      el('span', { class: 'cc-count' }, `${items} ${items === 1 ? 'item' : 'items'}`)
+      el('span', { class: 'cc-count' }, el('bdi', { dir: 'ltr' }, `${items} ${items === 1 ? 'item' : 'items'}`))
     ]);
   }
 
@@ -363,7 +363,7 @@ export function renderViewer(loaded) {
       el('div', { class: 'material-title', dir: 'auto' }, mat.title || 'Untitled'),
       el('div', { class: 'material-meta' }, meta)
     ];
-    if (mat.description) body.push(el('div', { class: 'material-desc', dir: 'auto' }, mat.description));
+    if (mat.description) body.push(...longText(mat.description));
     if (mat.choices?.length) body.push(el('ul', { class: 'material-choices', dir: 'auto' }, mat.choices.map((c) => el('li', {}, c))));
     if (Array.isArray(mat.rubric?.criteria)) body.push(renderRubric(mat.rubric));
     for (const sub of mat.submissions || []) body.push(renderSubmission(sub, mat));
@@ -389,8 +389,20 @@ export function renderViewer(loaded) {
     if (!facts && sub.answer == null) return null;
     return el('div', { class: 'submission' }, [
       el('div', { class: 'small' }, [el('strong', {}, 'My work'), facts ? ` · ${facts}` : '']),
-      sub.answer != null ? el('div', { class: 'material-desc', dir: 'auto' }, sub.answer) : null
+      ...(sub.answer != null ? longText(sub.answer) : [])
     ]);
+  }
+
+  /** On a phone long text starts with a few lines and a button; on a computer it has a box of its own. */
+  function longText(text) {
+    const box = el('div', { class: 'material-desc', dir: 'auto' }, text);
+    if (text.length <= 280 && text.split('\n').length <= 6) return [box];
+    const more = el('button', {
+      class: 'link-btn show-more',
+      onClick: () => { more.textContent = box.classList.toggle('whole') ? 'Show less' : 'Show all'; }
+    }, 'Show all');
+    box.classList.add('long');
+    return [box, more];
   }
 
   function renderAttachment(att) {

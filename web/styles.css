@@ -492,7 +492,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
    The page itself is the only thing that scrolls up and down, nothing is wider
    than the screen, and pinch zoom stays on. As in Google Classroom's own app:
    the list of classes, then one class. src/ui/phone.js holds the same question. */
-.back-btn, .topic-select, .phone-only { display: none; }
+.back-btn, .topic-select, .phone-only, .show-more { display: none; }
 
 @media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   /* A page shorter than the screen must not move when the address bar hides. */
@@ -579,8 +579,10 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   .material-icon { width: 32px; height: 32px; }
   .material-meta { gap: 8px; }
   .material-choices { overflow-wrap: anywhere; }
-  /* A box that scrolls inside the page catches the finger, so long text is shown whole. */
+  /* A box that scrolls inside the page catches the finger, so nothing here is one. */
   .material-desc, .report-list { max-height: none; overflow: visible; }
+  .material-desc.long:not(.whole) { max-height: 146px; overflow: hidden; mask-image: linear-gradient(#000 96px, transparent); -webkit-mask-image: linear-gradient(#000 96px, transparent); }
+  .show-more { display: block; margin: 0; padding: 11px 4px; min-width: 88px; text-align: start; font-size: 14px; }
   .attach { min-height: 52px; }
   .attach > svg { flex-shrink: 0; }
   .attach.failed .attach-sub, .attach.partial .attach-sub { overflow-wrap: anywhere; }

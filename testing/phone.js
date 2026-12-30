@@ -101,6 +101,7 @@ const steps = {
   export: (win) => click(win, ['.topbar button', /Export/]),
   share: async (win) => { await click(win, ['.topbar button', /Share/]); await wait(500); },
   report: async (win) => { for (const d of win.document.querySelectorAll('details')) d.open = true; await wait(200); },
+  more: async (win, say) => { await openCourse(win); const b = await click(win, ['.show-more']); say(`button says ${b.textContent}`); win.scrollTo(0, 700); await wait(200); },
   scrape: null,
   url: async (win) => { await click(win, ['.url-fallback-toggle']); win.scrollTo(0, 400); await wait(400); },
   /** Back from a class, then from a file: is the place on the page still the same? */
@@ -132,7 +133,8 @@ async function show(scene, width, zip) {
   if (zip && steps[scene] && start === '#/') {
     const input = win.document.querySelector('.dropzone input');
     const drop = new win.DataTransfer();
-    drop.items.add(new win.File([zip], 'made-up.zip', { type: 'application/zip' }));
+    // Cut short, so that the report has something to say.
+    drop.items.add(new win.File([scene === 'report' ? zip.slice(0, Math.floor(zip.size * 0.6)) : zip], 'made-up.zip', { type: 'application/zip' }));
     input.files = drop.files;
     input.dispatchEvent(new win.Event('change', { bubbles: true }));
   }
