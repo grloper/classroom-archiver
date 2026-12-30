@@ -1,6 +1,7 @@
 import { el, clear, icon, safeUrl } from '../util/dom.js';
 import { fileKind, providerLabel, bytesToSize } from '../util/format.js';
 import { triggerDownload } from '../archive/exporter.js';
+import { openLayer } from './back.js';
 
 /**
  * Open an attachment. Downloaded files (present in the loaded archive) preview
@@ -55,7 +56,7 @@ export function openAttachment(loaded, att) {
       }, [icon('download', { size: 16 }), 'Download file'])
     ]);
   }
-  openModal(att, body, loaded);
+  openModal(att, body, loaded, kind === 'pdf' ? url : null);
 }
 
 /**
@@ -72,20 +73,25 @@ const isSvg = (att) => /svg/i.test(att.mime_type || '') || /\.svg$/i.test(att.fi
 
 const saveName = (att) => att.filename.replace(/^\[My Submission\]\s*/, '');
 
-function openModal(att, body, loaded) {
+/** `page` is the address of a PDF: phones show one page of it or none inside another page, and all of it in a tab. */
+function openModal(att, body, loaded, page) {
   const overlay = el('div', { class: 'modal-overlay' });
-  const close = () => overlay.remove();
+  const close = openLayer(() => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+  });
+  function onKey(e) {
+    if (e.key === 'Escape') close();
+  }
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  document.addEventListener('keydown', function onKey(e) {
-    if (e.key === 'Escape') {
-      close();
-      document.removeEventListener('keydown', onKey);
-    }
-  });
+  document.addEventListener('keydown', onKey);
 
   const actions = [];
+  if (page) {
+    actions.push(el('a', { class: 'btn sm phone-only', href: page, target: '_blank', rel: 'noopener' }, [icon('eye', { size: 15 }), 'Open']));
+  }
   const blob = loaded && att.local_path ? loaded.fileBlob(att.local_path) : null;
   if (blob) {
     actions.push(el('button', {
@@ -105,7 +111,7 @@ function openModal(att, body, loaded) {
       class: 'btn sm', href: safeUrl(att.source_url), target: '_blank', rel: 'noopener'
     }, [icon('external', { size: 15 }), 'Source']));
   }
-  actions.push(el('button', { class: 'icon-btn', onClick: close, title: 'Close' }, icon('x', { size: 18 })));
+  actions.push(el('button', { class: 'icon-btn modal-close', onClick: close, title: 'Close', 'aria-label': 'Close' }, icon('x', { size: 18 })));
 
   const modal = el('div', { class: 'modal' }, [
     el('div', { class: 'modal-head' }, [

@@ -80,6 +80,7 @@ const ICONS = {
   google: '<path d="M12 11v2.8h4a4 4 0 1 1-1.2-4.6"/><path d="M12 4a8 8 0 1 0 7.6 10.5"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  back: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
   spinner: '<path d="M12 3a9 9 0 1 0 9 9"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/>',
   filter: '<path d="M3 4h18l-7 8v6l-4 2v-8z"/>',
