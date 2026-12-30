@@ -3,7 +3,7 @@
 // Usage: npm run web   (then open the printed URL)
 import http from 'node:http';
 import { createReadStream, existsSync, statSync } from 'node:fs';
-import { join, normalize, extname } from 'node:path';
+import { join, normalize, extname, sep } from 'node:path';
 import process from 'node:process';
 
 import { fileURLToPath } from 'node:url';
@@ -26,11 +26,16 @@ const MIME = {
 };
 
 const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent(req.url.split('?')[0]);
-  let rel = urlPath === '/' ? '/index.html' : urlPath;
+  let urlPath = '';
+  try {
+    urlPath = decodeURIComponent(req.url.split('?')[0]);
+  } catch {
+    // Not a proper address: answered below like any other that does not exist.
+  }
+  const rel = urlPath === '/' ? '/index.html' : urlPath;
   const filePath = normalize(join(webRoot, rel));
 
-  if (!filePath.startsWith(webRoot) || !existsSync(filePath) || !statSync(filePath).isFile()) {
+  if (!filePath.startsWith(webRoot.endsWith(sep) ? webRoot : webRoot + sep) || !existsSync(filePath) || !statSync(filePath).isFile()) {
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('Not found');
     return;

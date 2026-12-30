@@ -55,7 +55,7 @@ export function normalizeTopic(courseId, topic, position = 0) {
   };
 }
 
-const GOOGLE_FILE_HOST = /^(drive|docs|sheets|slides|script|jamboard|vids)\.google\.com$/;
+const GOOGLE_FILE_HOST = /^(drive|drive\.usercontent|docs|sheets|slides|spreadsheets|script|jamboard|vids)\.google\.com$/;
 
 function parseUrl(url) {
   try {
@@ -65,16 +65,23 @@ function parseUrl(url) {
   }
 }
 
+/** Links copied out of Docs or Gmail go through google.com/url, which names the real address in `q`. */
+function realAddress(url) {
+  const u = typeof url === 'string' ? parseUrl(url) : null;
+  if (!u || !/^www\.google\.com$/.test(u.hostname) || u.pathname !== '/url') return u;
+  return parseUrl(u.searchParams.get('q') || u.searchParams.get('url')) || u;
+}
+
 /** Drive id inside a Google Drive/Docs link. Links to other sites never count, whatever they look like. */
 export function extractDriveFileId(url) {
-  const u = typeof url === 'string' ? parseUrl(url) : null;
+  const u = realAddress(url);
   if (!u || !GOOGLE_FILE_HOST.test(u.hostname)) return null;
   const inPath = u.pathname.match(/\/(?:d|folders)\/([\w-]{15,})(?:\/|$)/);
   return inPath?.[1] || (/^[\w-]{15,}$/.test(u.searchParams.get('id') || '') ? u.searchParams.get('id') : null);
 }
 
 export function extractResourceKey(url) {
-  return (typeof url === 'string' && parseUrl(url)?.searchParams.get('resourcekey')) || null;
+  return realAddress(url)?.searchParams.get('resourcekey') || null;
 }
 
 function attachment(materialId, provider, key, fields) {
@@ -175,6 +182,7 @@ const shownAt = (item) => item.scheduledTime || item.creationTime || null;
 const common = (item) => ({
   created_at: shownAt(item),
   updated_at: item.updateTime || null,
+  for_some: item.assigneeMode === 'INDIVIDUAL_STUDENTS', // Given to some students only.
   ...(item.state && item.state !== 'PUBLISHED' ? { state: item.state } : {})
 });
 

@@ -1,9 +1,11 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
+import process from 'node:process';
 import { createWriteStream } from 'node:fs';
+import { rename, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import fs from 'fs-extra';
-import { safeFilename, nextAvailablePath, outputRelativePath } from '../utils/paths.js';
+import { safeFilename, realExtension, nameWithoutExtension, reservePath, outputRelativePath } from '../utils/paths.js';
 import { retry } from '../utils/retry.js';
 import { config } from '../config.js';
 
@@ -66,34 +68,42 @@ const GOOGLE_EXPORT_TARGETS = {
 };
 
 function extensionFromName(name, fallback = '') {
-  const ext = path.extname(name || '');
-  return ext || fallback;
+  return realExtension(name) || fallback;
 }
 
 function isGoogleWorkspaceFile(mimeType) {
   return mimeType?.startsWith('application/vnd.google-apps.');
 }
 
-async function writeStreamToFile(stream, targetPath) {
-  await fs.ensureDir(path.dirname(targetPath));
-  const partialPath = `${targetPath}.part`;
-  await fs.remove(partialPath);
+/** `start` begins the download. Nothing with the wanted name is left behind if it fails. */
+async function saveStream(start, wantedPath) {
+  const dir = path.dirname(wantedPath);
+  await fs.ensureDir(dir);
+  const partialPath = path.join(dir, `.${crypto.randomUUID()}.part`);
+  let targetPath = null;
+  try {
+    const stream = await start();
+    const hash = crypto.createHash('sha256');
+    let bytes = 0;
+    stream.on('data', (chunk) => {
+      bytes += chunk.length;
+      hash.update(chunk);
+    });
+    await pipeline(stream, createWriteStream(partialPath));
+    targetPath = await reservePath(wantedPath); // Only now, or a run that is stopped halfway leaves an empty file under this name.
+    await rename(partialPath, targetPath);
+    await markAsDownloaded(targetPath);
+    return { targetPath, bytes, checksum: hash.digest('hex') };
+  } catch (error) {
+    await fs.remove(partialPath);
+    if (targetPath) await fs.remove(targetPath);
+    throw error;
+  }
+}
 
-  const hash = crypto.createHash('sha256');
-  let bytes = 0;
-
-  stream.on('data', (chunk) => {
-    bytes += chunk.length;
-    hash.update(chunk);
-  });
-
-  await pipeline(stream, createWriteStream(partialPath));
-  await fs.move(partialPath, targetPath, { overwrite: true });
-
-  return {
-    bytes,
-    checksum: hash.digest('hex')
-  };
+/** As browsers do, so that Windows and Office are careful with a file that somebody else made. */
+async function markAsDownloaded(file) {
+  if (process.platform === 'win32') await writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {});
 }
 
 async function getFileMetadata(drive, fileId, logger, activeConfig) {
@@ -109,8 +119,8 @@ async function getFileMetadata(drive, fileId, logger, activeConfig) {
   return response.data;
 }
 
-async function exportGoogleWorkspaceFile(drive, fileId, target, targetPath, logger, activeConfig) {
-  const response = await retry(
+async function exportGoogleWorkspaceFile(drive, fileId, target, wantedPath, logger, activeConfig) {
+  return saveStream(async () => (await retry(
     () =>
       drive.files.export(
         {
@@ -122,13 +132,11 @@ async function exportGoogleWorkspaceFile(drive, fileId, target, targetPath, logg
         }
       ),
     { retries: activeConfig.maxRetries, logger }
-  );
-
-  return writeStreamToFile(response.data, targetPath);
+  )).data, wantedPath);
 }
 
-async function downloadBinaryFile(drive, fileId, targetPath, logger, activeConfig) {
-  const response = await retry(
+async function downloadBinaryFile(drive, fileId, wantedPath, logger, activeConfig) {
+  return saveStream(async () => (await retry(
     () =>
       drive.files.get(
         {
@@ -141,9 +149,7 @@ async function downloadBinaryFile(drive, fileId, targetPath, logger, activeConfi
         }
       ),
     { retries: activeConfig.maxRetries, logger }
-  );
-
-  return writeStreamToFile(response.data, targetPath);
+  )).data, wantedPath);
 }
 
 export async function downloadDriveAttachment({ drive, attachment, destinationDir, logger, activeConfig = config }) {
@@ -152,7 +158,7 @@ export async function downloadDriveAttachment({ drive, attachment, destinationDi
   }
 
   const metadata = await getFileMetadata(drive, attachment.file_id, logger, activeConfig);
-  const filenameBase = safeFilename(path.parse(metadata.name || attachment.filename || attachment.file_id).name);
+  const filenameBase = safeFilename(nameWithoutExtension(metadata.name || attachment.filename || attachment.file_id));
   const downloadedFiles = [];
 
   if (isGoogleWorkspaceFile(metadata.mimeType)) {
@@ -165,8 +171,8 @@ export async function downloadDriveAttachment({ drive, attachment, destinationDi
     ];
 
     for (const target of targets) {
-      const targetPath = await nextAvailablePath(path.join(destinationDir, `${filenameBase}${target.extension}`));
-      const result = await exportGoogleWorkspaceFile(drive, attachment.file_id, target, targetPath, logger, activeConfig);
+      const wantedPath = path.join(destinationDir, `${filenameBase}${target.extension}`);
+      const { targetPath, ...result } = await exportGoogleWorkspaceFile(drive, attachment.file_id, target, wantedPath, logger, activeConfig);
       downloadedFiles.push({
         label: target.label,
         filename: path.basename(targetPath),
@@ -177,10 +183,8 @@ export async function downloadDriveAttachment({ drive, attachment, destinationDi
       });
     }
   } else {
-    const targetPath = await nextAvailablePath(
-      path.join(destinationDir, `${filenameBase}${extensionFromName(metadata.name, '')}`)
-    );
-    const result = await downloadBinaryFile(drive, attachment.file_id, targetPath, logger, activeConfig);
+    const wantedPath = path.join(destinationDir, `${filenameBase}${extensionFromName(metadata.name, '')}`);
+    const { targetPath, ...result } = await downloadBinaryFile(drive, attachment.file_id, wantedPath, logger, activeConfig);
     downloadedFiles.push({
       label: 'original',
       filename: path.basename(targetPath),

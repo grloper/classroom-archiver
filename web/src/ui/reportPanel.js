@@ -1,4 +1,5 @@
-import { el, icon, safeUrl } from '../util/dom.js';
+import { el, icon } from '../util/dom.js';
+import { safeUrl, openLabel } from '../util/links.js';
 import { summarize } from '../archive/report.js';
 
 const GROUPS = [
@@ -106,7 +107,7 @@ function group(title, tone, rows, open = false) {
       row.where ? el('div', { class: 'small muted', dir: 'auto' }, row.where) : null,
       row.reason ? el('div', { class: 'small' }, row.reason) : null,
       row.help ? el('div', { class: 'small muted' }, row.help) : null,
-      safeUrl(row.url) ? el('a', { class: 'small', href: safeUrl(row.url), target: '_blank', rel: 'noopener noreferrer' }, 'Open it at Google') : null
+      safeUrl(row.url) ? el('a', { class: 'small', href: safeUrl(row.url), target: '_blank', rel: 'noopener noreferrer' }, openLabel(row.url, 'google.com', 'Open it at Google')) : null
     ])))
   ]);
 }

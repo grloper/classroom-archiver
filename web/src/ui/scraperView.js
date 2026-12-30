@@ -54,7 +54,7 @@ export function renderScraper(handlers) {
   const offerPrevious = (problem = '') => mount(previousLine, [
     problem, 'Have an earlier .zip of these classes? ',
     el('button', { class: 'link-btn', onClick: () => previousInput.click() }, 'Continue from it'),
-    ' and files that did not change are not downloaded again.', previousInput
+    ' and files that did not change are not downloaded again. Use only one that you made yourself.', previousInput
   ]);
   offerPrevious();
   const resultActions = el('div', { style: { display: 'none', marginTop: '14px' } });

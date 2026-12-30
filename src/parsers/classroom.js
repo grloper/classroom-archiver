@@ -70,13 +70,20 @@ function normalizeDriveAttachment(materialId, driveFile) {
   };
 }
 
-const GOOGLE_FILE_HOST = /^(drive|docs|sheets|slides|script|jamboard|vids)\.google\.com$/;
+const GOOGLE_FILE_HOST = /^(drive|drive\.usercontent|docs|sheets|slides|spreadsheets|script|jamboard|vids)\.google\.com$/;
+
+/** Links copied out of Docs or Gmail go through google.com/url, which names the real address in `q`. */
+function realAddress(url) {
+  const parse = (text) => (typeof text === 'string' && URL.canParse(text) ? new URL(text) : null);
+  const u = parse(url);
+  if (!u || !/^www\.google\.com$/.test(u.hostname) || u.pathname !== '/url') return u;
+  return parse(u.searchParams.get('q') || u.searchParams.get('url')) || u;
+}
 
 /** Drive id inside a Google Drive/Docs link. Links to other sites never count, whatever they look like. */
 export function extractDriveFileId(url) {
-  if (!url || typeof url !== 'string' || !URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  if (!GOOGLE_FILE_HOST.test(parsed.hostname)) return null;
+  const parsed = realAddress(url);
+  if (!parsed || !GOOGLE_FILE_HOST.test(parsed.hostname)) return null;
   const inPath = parsed.pathname.match(/\/(?:d|folders)\/([\w-]{15,})(?:\/|$)/);
   const inQuery = /^[\w-]{15,}$/.test(parsed.searchParams.get('id') || '') ? parsed.searchParams.get('id') : null;
   return inPath?.[1] || inQuery;

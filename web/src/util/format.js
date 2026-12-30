@@ -48,7 +48,7 @@ const PROVIDER_LABELS = {
 };
 
 export function providerLabel(provider) {
-  return PROVIDER_LABELS[provider] || 'Attachment';
+  return Object.hasOwn(PROVIDER_LABELS, provider) ? PROVIDER_LABELS[provider] : 'Attachment';
 }
 
 const TYPE_LABELS = {
@@ -59,8 +59,10 @@ const TYPE_LABELS = {
   announcement: 'Announcement'
 };
 
+export const isKnownType = (type) => Object.hasOwn(TYPE_LABELS, type);
+
 export function materialTypeLabel(type) {
-  return TYPE_LABELS[type] || 'Item';
+  return isKnownType(type) ? TYPE_LABELS[type] : 'Item';
 }
 
 /** Kind of a downloaded/known file, used to pick a preview strategy + icon. */

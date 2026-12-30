@@ -20,6 +20,11 @@ export class ArchiveDatabase {
   constructor(dbPath = config.paths.dbPath) {
     fs.ensureDirSync(path.dirname(dbPath));
     this.db = new Database(dbPath);
+    try {
+      fs.chmodSync(dbPath, 0o600); // It holds grades. The files that SQLite adds beside it get the same rights.
+    } catch {
+      // A disk without permissions.
+    }
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
     this.init();

@@ -12,8 +12,12 @@
  * Reading uses the central directory and hands out slices of the file. When
  * the directory is missing (a download that was cut short), whatever was
  * written before the cut is still recovered from the local headers.
+ *
+ * A .zip can come from anyone, so what it unpacks to may not be out of all
+ * proportion to its size: a small file must not fill the disk.
  */
 import { crc32 } from './checksum.js';
+import { drain } from './streams.js';
 
 const LOCAL = 0x04034b50;
 const CENTRAL = 0x02014b50;
@@ -136,14 +140,29 @@ export async function readZip(blob) {
   if (blob.size < 4 || (await read(blob, 0, 2)).getUint16(0, true) !== 0x4b50) throw new Error('Not a .zip file.');
   const found = await readDirectory(blob).catch(() => null);
   const truncated = !found;
+  const room = { left: Math.max(PLENTY, blob.size * MOST_GROWTH) };
   const entries = (found || (await salvage(blob))).map((e) => ({
     name: e.name.replace(/\\/g, '/'),
     size: e.size,
     crc32: e.crc,
     dir: /[\\/]$/.test(e.name),
-    blob: () => extract(blob, e)
+    blob: () => extract(blob, e, room)
   }));
   return { entries, truncated };
+}
+
+const PLENTY = 256 * 1024 * 1024;
+const MOST_GROWTH = 100; // Text shrinks to a tenth, documents and pictures hardly at all.
+
+/** Counts what an entry unpacks to, once, against the room that the whole .zip has. */
+function spend(room, entry, bytes) {
+  const more = bytes - (entry.spent || 0);
+  if (more <= 0) return;
+  entry.spent = bytes;
+  room.left -= more;
+  if (room.left < 0) {
+    throw Object.assign(new Error('This .zip was not opened, because it is small and would unpack to an enormous size. An archive made by this app never looks like that.'), { trap: true });
+  }
 }
 
 async function readDirectory(blob) {
@@ -262,16 +281,19 @@ async function findDescriptor(blob, start) {
 
 const mustRepack = (message) => Object.assign(new Error(message), { repack: true });
 
-async function extract(blob, entry) {
+async function extract(blob, entry, room) {
   if (entry.flags & 1) throw mustRepack('it is password-protected');
   const head = await read(blob, entry.offset, entry.offset + 30);
   if (head.byteLength < 30 || head.getUint32(0, true) !== LOCAL) throw new Error('its place in the .zip is damaged');
   const start = entry.offset + 30 + head.getUint16(26, true) + head.getUint16(28, true);
   if (start + entry.csize > blob.size) throw new Error('the .zip was cut off in the middle of it');
   const data = blob.slice(start, start + entry.csize);
-  if (entry.method === 0) return data;
+  if (entry.method === 0) {
+    spend(room, entry, data.size);
+    return data;
+  }
   if (entry.method !== 8) throw mustRepack('it uses a compression method this app cannot open');
-  return new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+  return drain(data.stream().pipeThrough(new DecompressionStream('deflate-raw')), (bytes) => spend(room, entry, bytes));
 }
 
 export { crc32 };

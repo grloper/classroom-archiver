@@ -1,5 +1,7 @@
-import { el, mount, icon, providerIcon, safeUrl } from '../util/dom.js';
-import { bytesToSize, formatDate, dueLabel, providerLabel, materialTypeLabel } from '../util/format.js';
+import { el, mount, icon, providerIcon } from '../util/dom.js';
+import { safeUrl, linkHost, openLabel, underGoogle } from '../util/links.js';
+import { shownName } from '../util/paths.js';
+import { bytesToSize, formatDate, dueLabel, providerLabel, materialTypeLabel, isKnownType } from '../util/format.js';
 import { countGraph } from '../archive/format.js';
 import { applyFilters, emptyFilters, collectTypes, collectProviders } from './filters.js';
 import { openAttachment } from './preview.js';
@@ -367,7 +369,7 @@ export function renderViewer(loaded) {
   }
 
   function renderMaterial(mat) {
-    const type = (mat.type || 'material').toLowerCase();
+    const type = isKnownType((mat.type || 'material').toLowerCase()) ? (mat.type || 'material').toLowerCase() : 'other';
     const iconName = type === 'announcement' ? 'clipboard' : type === 'material' ? 'book' : 'clipboard';
     const meta = [el('span', { class: `badge type-${type}` }, materialTypeLabel(type))];
     if (mat.due_date) {
@@ -383,7 +385,7 @@ export function renderViewer(loaded) {
         target: '_blank',
         rel: 'noopener noreferrer',
         onClick: (e) => e.stopPropagation()
-      }, [icon('external', { size: 13 }), 'Open in Classroom']));
+      }, [icon('external', { size: 13 }), openLabel(classroomUrl)]));
     }
 
     const body = [
@@ -409,7 +411,7 @@ export function renderViewer(loaded) {
 
   function renderSubmission(sub, mat) {
     const facts = [
-      SUBMISSION_STATES[sub.state] || null,
+      Object.hasOwn(SUBMISSION_STATES, sub.state) ? SUBMISSION_STATES[sub.state] : null,
       sub.late ? 'Late' : null,
       sub.grade != null ? `Grade: ${sub.grade}${mat.max_points != null ? ` / ${mat.max_points}` : ''}` : null
     ].filter(Boolean).join(' · ');
@@ -443,19 +445,22 @@ export function renderViewer(loaded) {
     
     let sub = downloaded
       ? `${providerLabel(att.provider)} · ${bytesToSize(att.bytes)}`
-      : att.source_url || att.download_url ? `${providerLabel(att.provider)} · opens source` : providerLabel(att.provider);
+      : linkHost(att.source_url) || linkHost(att.download_url) ? `${providerLabel(att.provider)} · opens ${linkHost(att.source_url) || linkHost(att.download_url)}` : providerLabel(att.provider);
 
     if (att.status === 'failed') { sub = `Not saved: ${att.reason || att.skipped_reason || 'no reason was recorded'}`; classes.push('failed'); }
     if (att.status === 'partial') { sub = att.reason || `Partly saved · ${sub}`; classes.push('partial'); }
     if (att.status === 'folder') sub = 'Drive folder · its files follow';
+    // Whatever the archive says about it, the button names the site that it leads to.
+    const host = downloaded ? '' : linkHost(att.source_url) || linkHost(att.download_url);
+    if (host && !sub.endsWith(`opens ${host}`) && !underGoogle(host)) sub = `${sub} · opens ${host}`;
     if (att.folder_path) sub = `In ${att.folder_path} · ${sub}`;
     if (isSubmission) sub = `Submission · ${sub}`;
 
-    const cleanTitle = att.filename.replace(/^\[My Submission\]\s*/, '');
+    const cleanTitle = shownName(att.filename.replace(/^\[My Submission\]\s*/, ''));
 
     return el('button', {
       class: classes.join(' '),
-      title: [att.filename, att.reason, att.help].filter(Boolean).join('\n'),
+      title: [shownName(att.filename), host && `Opens ${host}`, att.reason, att.help].filter(Boolean).join('\n'),
       onClick: () => openAttachment(loaded, att)
     }, [
       el('div', { class: 'attach-ic' }, icon(providerIcon(att.provider), { size: 16 })),

@@ -16,6 +16,7 @@
  * in the same viewer with no conversion.
  */
 import { buildReport } from './report.js';
+import { parseUrl } from '../util/links.js';
 import { encodeBase64Url, decodeBase64Url, compressString, decompressString, bytesToBase64Url, base64UrlToBytes } from '../util/base64.js';
 
 export const ARCHIVE_FORMAT = 'classroom-archive';
@@ -26,6 +27,13 @@ export const ARCHIVE_VERSION = 2;
 function omit(object, ...keys) {
   const copy = { ...object };
   for (const key of keys) delete copy[key];
+  return copy;
+}
+
+/** Copy with only these keys, as far as they are there. */
+function pick(object, keys) {
+  const copy = {};
+  for (const key of keys) if (Object.hasOwn(object, key)) copy[key] = object[key];
   return copy;
 }
 
@@ -148,14 +156,14 @@ export function normalizeArchive(input, meta = {}) {
     const graph = sanitizeGraph(input.graph);
     return { ...sanitizeReport(report), ...rest, graph, meta: { ...input.meta, counts: countGraph(graph) } };
   }
-  if (Array.isArray(input.courses) && input.courses.some((c) => Array.isArray(c.topics))) {
+  if (Array.isArray(input.courses) && input.courses.some((c) => Array.isArray(c?.topics))) {
     // A bare graph (already nested) — e.g. the Node engine's master_index.json.
     const graph = sanitizeGraph(input);
     return makeArchive(graph, { source: meta.source || 'master_index.json', ...meta });
   }
   if (Array.isArray(input.courses)) {
     // Flat entities from a scrape.
-    const graph = sanitizeGraph(buildGraph(input, input.generated_at));
+    const graph = sanitizeGraph(buildGraph({ courses: list(input.courses), topics: list(input.topics), materials: list(input.materials), attachments: list(input.attachments) }, input.generated_at));
     return makeArchive(graph, meta);
   }
   throw new Error('Unrecognized archive shape. Expected a Classroom Archiver export or master_index.json.');
@@ -167,10 +175,13 @@ const withDefaults = (object, defaults) => {
   return out;
 };
 
+/** Without control characters, which could start a new line in the lists that go with an archive. */
+export const plainText = (text) => (typeof text === 'object' ? '' : String(text)).replace(/[\x00-\x1f\x7f]/g, ' ');
+
 /** Paths stay inside files/, whoever made the archive. */
 function safePath(path) {
   if (path == null) return null;
-  const parts = String(path).split(/[\\/]+/).filter((p) => p && p !== '.' && p !== '..');
+  const parts = plainText(path).split(/[\\/]+/).filter((p) => p && p !== '.' && p !== '..');
   return parts.length ? parts.join('/') : null;
 }
 
@@ -180,7 +191,10 @@ const TEXT_FIELDS = ['id', 'name', 'title', 'teacher', 'section', 'description',
 /** The viewer treats these as text; a broken or hostile file may hold anything. */
 function textual(object) {
   const out = { ...object };
-  for (const key of TEXT_FIELDS) if (out[key] != null && typeof out[key] !== 'string') out[key] = String(out[key]);
+  for (const key of TEXT_FIELDS) {
+    if (out[key] != null && typeof out[key] !== 'string') out[key] = typeof out[key] === 'object' ? JSON.stringify(out[key]) : String(out[key]);
+  }
+  if (out.bytes != null && typeof out.bytes === 'object') out.bytes = null;
   return out;
 }
 
@@ -210,14 +224,14 @@ export function sanitizeGraph(graph) {
           ...withDefaults(textual(m), {
             title: 'Untitled', description: '', type: 'material', due_date: null, source_url: null, local_path: null
           }),
-          ...(m.choices != null ? { choices: Array.isArray(m.choices) ? m.choices.map(String) : [] } : {}),
+          ...(m.choices != null ? { choices: Array.isArray(m.choices) ? m.choices.map((c) => (typeof c === 'object' ? JSON.stringify(c) : String(c))) : [] } : {}),
           ...(m.submissions != null ? { submissions: list(m.submissions) } : {}),
           attachments: list(m.attachments).map((a) => ({
             ...withDefaults({ ...textual(a), ...(a.local_path != null ? { local_path: safePath(a.local_path) } : {}) }, {
               filename: 'attachment', local_path: null, mime_type: '', provider: 'link', file_id: null,
               source_url: a.url ?? null, download_url: null, status: 'pending', bytes: null, skipped_reason: null
             }),
-            downloaded_files: list(a.downloaded_files).map((f) => (f.local_path != null ? { ...f, local_path: safePath(f.local_path) } : f))
+            downloaded_files: list(a.downloaded_files).map((f) => (f.local_path != null ? { ...textual(f), local_path: safePath(f.local_path) } : textual(f)))
           }))
         }))
       }))
@@ -283,16 +297,27 @@ export async function encodeSharePayload(archive) {
   }
 }
 
+/** Far more than any link this app makes holds. */
+const MOST_SHARED = 4 * 1024 * 1024;
+const MOST_THINGS = 20_000;
+
+const CUT_LINK = 'This share link is not whole. It was probably cut short on its way, as some chats do with long links. Ask for the link again, or for the .zip.';
+
+const HUGE_LINK = 'This share link was not opened, because it would unpack to an enormous size. This app never makes such links.';
+
 export async function decodeSharePayload(encoded) {
-  let jsonStr;
-  if (encoded.startsWith('z:')) {
-    const compressed = base64UrlToBytes(encoded.slice(2));
-    jsonStr = await decompressString(compressed);
-  } else {
-    jsonStr = decodeBase64Url(encoded);
+  // A chat may break the line inside a link, or take the full stop or bracket after it along.
+  const [, packed, body = ''] = /^(z:)?([\w-]*)/.exec(String(encoded).replace(/\s+/g, '').replace(/^z%3a/i, 'z:'));
+  let obj;
+  try {
+    obj = JSON.parse(packed ? await decompressString(base64UrlToBytes(body), MOST_SHARED) : decodeBase64Url(body));
+  } catch (err) {
+    throw new Error(err.trap ? HUGE_LINK : CUT_LINK);
   }
-  const obj = JSON.parse(jsonStr);
-  return normalizeArchive(obj, { source: 'share-link' });
+  const archive = normalizeArchive(obj, { source: 'share-link' });
+  const { courses, topics, materials, attachments } = countGraph(archive.graph);
+  if (courses + topics + materials + attachments > MOST_THINGS) throw new Error(HUGE_LINK);
+  return archive;
 }
 
 const markedOwn = (a) => a.is_submission || String(a.filename).startsWith('[My Submission]');
@@ -305,6 +330,49 @@ const isOwnWork = (a, item) => markedOwn(a) || unmarked(a, item);
 export const hasUnmarkedWork = (graph) =>
   graph.courses.some((c) => c.topics.some((t) => t.materials.some((m) => m.attachments.some((a) => !markedOwn(a) && unmarked(a, m)))));
 
+// Everything that may be shared, by name. A field that is added to archives later stays out until it is added here too.
+const SHARED = {
+  course: ['id', 'name', 'url', 'teacher', 'created_at', 'section', 'description', 'room'],
+  topic: ['id', 'title', 'synthetic'],
+  item: ['id', 'title', 'description', 'type', 'due_date', 'source_url', 'url', 'alternateLink', 'created_at', 'updated_at', 'state', 'max_points', 'choices'],
+  attachment: ['id', 'parent_id', 'folder_path', 'filename', 'title', 'mime_type', 'provider', 'file_id', 'source_url', 'download_url', 'status', 'bytes', 'skipped_reason'],
+  saved: ['local_path', 'sha256', 'modified_at', 'google_type', 'code', 'reason', 'help', 'retryable'],
+  file: ['label', 'filename', 'mime_type', 'local_path', 'bytes', 'sha256'],
+  list: ['list', 'course', 'course_id', 'state', 'count', 'code', 'reason'],
+  meta: ['app', 'appVersion', 'generatedAt', 'source', 'title']
+};
+
+/** Google can write into a link which account opened it: its address, or its number. */
+const WHO = ['authuser', 'ouid'];
+
+function sharedLinks(object) {
+  for (const key of ['url', 'source_url', 'download_url', 'alternateLink', 'filename', 'title']) {
+    const url = object[key] && parseUrl(object[key]);
+    if (!url || !WHO.some((name) => url.searchParams.has(name))) continue;
+    WHO.forEach((name) => url.searchParams.delete(name));
+    object[key] = url.toString();
+  }
+  return object;
+}
+
+/** What a teacher gave to some students only, such as a personal note. */
+const forSomeOnly = (item) => item.for_some === true || item.raw?.assigneeMode === 'INDIVIDUAL_STUDENTS';
+
+/** Archives of the first version, of the local engine, and ones whose index was rescued do not say who an item was for. */
+export const hasUnknownAudience = (archive) => !archive.meta?.shared &&
+  archive.graph.courses.some((c) => c.topics.some((t) => t.materials.some((m) => !m.synthetic && !m.raw && m.for_some == null)));
+
+function sharedRubric(rubric) {
+  const criteria = list(rubric?.criteria).map((c) => ({ ...pick(c, ['title', 'description']), levels: list(c.levels).map((l) => pick(l, ['title', 'description', 'points'])) }));
+  return criteria.length ? { rubric: { criteria } } : {};
+}
+
+function sharedAttachment(a, keepFiles) {
+  const shared = sharedLinks(pick(a, keepFiles ? [...SHARED.attachment, ...SHARED.saved] : SHARED.attachment));
+  if (keepFiles) return { ...shared, downloaded_files: a.downloaded_files.map((f) => pick(f, SHARED.file)) };
+  return { ...shared, local_path: null, status: ['complete', 'partial'].includes(a.status) ? 'reference' : a.status, downloaded_files: [] };
+}
+
 /**
  * The class material without anything about the person who saved it: no grades,
  * answers, own files, drafts, account, or Google's raw answers.
@@ -313,35 +381,33 @@ export const hasUnmarkedWork = (graph) =>
  * read them. `keepFiles` keeps them, for a .zip made to be shared.
  */
 export function makeShareable(archive, { keepFiles = false } = {}) {
-  const graph = sanitizeGraph(archive.graph);
-  for (const c of graph.courses) {
-    delete c.raw;
-    for (const t of c.topics) {
-      delete t.raw;
-      t.materials = t.materials.filter((m) => !m.synthetic && m.state !== 'DRAFT');
-      for (const m of t.materials) {
-        delete m.raw;
-        delete m.submissions; // Grades and answers are nobody else's business.
-        m.local_path = null;
-        m.attachments = m.attachments.filter((a) => !isOwnWork(a, m)).map((a) => (keepFiles ? omit(a, 'raw', 'detail', 'resource_key') : {
-          ...omit(a, 'raw', 'sha256', 'detail', 'help', 'reason', 'code', 'retryable', 'modified_at', 'google_type', 'resource_key'),
+  const whole = sanitizeGraph(archive.graph);
+  const graph = {
+    generated_at: whole.generated_at,
+    courses: whole.courses.map((c) => ({
+      ...sharedLinks(pick(c, SHARED.course)),
+      topics: c.topics.map((t) => ({
+        ...pick(t, SHARED.topic),
+        hadItems: t.materials.length > 0,
+        materials: t.materials.filter((m) => !m.synthetic && m.state !== 'DRAFT' && !forSomeOnly(m)).map((m) => ({
+          ...sharedLinks(pick(m, SHARED.item)),
+          ...sharedRubric(m.rubric),
           local_path: null,
-          status: ['complete', 'partial'].includes(a.status) ? 'reference' : a.status,
-          downloaded_files: []
-        }));
-      }
-    }
-    c.topics = c.topics.filter((t) => t.materials.length || !t.synthetic);
-  }
+          attachments: m.attachments.filter((a) => !isOwnWork(a, m)).map((a) => sharedAttachment(a, keepFiles))
+        }))
+        // The name of a topic can say as much as the items in it that were left out.
+      })).filter((t) => t.materials.length || !(t.synthetic || t.hadItems)).map((t) => omit(t, 'hadItems'))
+    }))
+  };
   // Receivers should know when Google did not give the whole class.
   const lists = (archive.report?.lists || [])
     .filter((l) => ['failed', 'partial'].includes(l.state) && l.course_id && l.list !== 'Submissions')
-    .map((l) => omit(l, 'detail', 'help', 'retryable'));
+    .map((l) => pick(l, SHARED.list));
   return {
     ...(keepFiles || lists.length ? { report: buildReport(graph, { lists }) } : {}),
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
-    meta: { ...archive.meta, account: null, shared: true, counts: countGraph(graph) },
+    meta: { ...pick(archive.meta || {}, SHARED.meta), account: null, shared: true, counts: countGraph(graph) },
     graph
   };
 }
