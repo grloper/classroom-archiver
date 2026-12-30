@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.1.1 - Comfortable on a Phone
+
+- The page was wider than a phone's screen, because the buttons of an open
+  archive did not fit. The browser zoomed out and the page slid sideways.
+- On a phone the archive now opens on the list of classes, then shows one class
+  at a time, with a topic menu. The phone's Back button goes one step back:
+  from a file to its class, from a class to the list.
+- One page scrolls, not boxes inside it. Long text starts with a few lines.
+- Buttons are large enough for a finger, fields no longer make an iPhone zoom,
+  and files open over the whole screen. Pinch to zoom still works.
+- Opening the demo no longer traps the Back button.
+- The view on a computer is unchanged.
+
 ## v2.1.0 - Complete, Checked, Repeatable Archives
 
 ### Fixed: data that used to go missing without a word

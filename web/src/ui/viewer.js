@@ -4,9 +4,13 @@ import { countGraph } from '../archive/format.js';
 import { applyFilters, emptyFilters, collectTypes, collectProviders } from './filters.js';
 import { openAttachment } from './preview.js';
 import { renderReport } from './reportPanel.js';
+import { isPhone, onPhoneChange } from './phone.js';
+import { openLayer } from './back.js';
 
 /**
  * The interactive dashboard: course sidebar + searchable, filterable content.
+ * On a phone it follows Google Classroom's own app: the list of classes first,
+ * then one class at a time, and Back returns to the list.
  * Returns a DOM node. Re-renders only the content region on filter changes so
  * the search box keeps focus.
  */
@@ -18,6 +22,10 @@ export function renderViewer(loaded) {
   const expandedSidebarCourses = new Set();
   const collapsedTopics = new Set();
   let allTopicsCollapsed = false;
+  let leaveCourse = null; // Phone: closes the class on screen.
+  let leaveSearch = null; // Phone: ends a search or a filter over all classes.
+  const chips = []; // [button, is it on?]
+  let listScroll = 0; // Phone: where the list of classes was left.
 
   const allTypes = collectTypes(graph);
   const allProviders = collectProviders(graph);
@@ -30,10 +38,11 @@ export function renderViewer(loaded) {
   // ---- Toolbar (built once, persistent) ----
   const searchInput = el('input', {
     type: 'search',
-    placeholder: 'Search courses, assignments, files…',
+    placeholder: SEARCH_HINT,
     'aria-label': 'Search',
     oninput: () => {
       filters.query = searchInput.value;
+      noteSearch();
       renderContent();
     }
   });
@@ -58,6 +67,8 @@ export function renderViewer(loaded) {
     }
   }, () => allTopicsCollapsed);
 
+  collapseAllChip.classList.add('collapse-all');
+
   const filterRow = el('div', { class: 'filter-row' }, [
     collapseAllChip,
     allTypes.length ? el('span', { class: 'filter-label' }, 'Type') : null,
@@ -67,21 +78,108 @@ export function renderViewer(loaded) {
     loaded.hasFiles ? downloadedChip : null
   ]);
 
+  // Phone only: the way back to the list, and one topic at a time.
+  const backBtn = el('button', { class: 'icon-btn back-btn', 'aria-label': 'All classes', title: 'All classes', onClick: () => (leaveCourse ? leaveCourse() : showList()) }, icon('back', { size: 20 }));
+  const topicSelect = el('select', {
+    class: 'topic-select',
+    'aria-label': 'Topic',
+    onChange: () => {
+      selectedTopicId = topicSelect.value || null;
+      renderContent();
+      toTop();
+    }
+  });
+
   const toolbar = el('div', { class: 'toolbar' }, [
     el('div', { class: 'searchbar' }, [
+      backBtn,
       el('label', { class: 'search-input' }, [icon('search', { size: 18 }), searchInput])
     ]),
+    topicSelect,
     filterRow
   ]);
 
   function chip(label, onToggle, isActive) {
-    const node = el('button', { class: 'chip', onClick: () => { onToggle(); node.classList.toggle('active'); renderContent(); } }, label);
+    const node = el('button', { class: 'chip', onClick: () => { onToggle(); node.classList.toggle('active'); noteSearch(); renderContent(); } }, label);
     if (isActive()) node.classList.add('active');
+    chips.push([node, isActive]);
     return node;
   }
   function toggleIn(arr, value) {
     const i = arr.indexOf(value);
     if (i === -1) arr.push(value); else arr.splice(i, 1);
+  }
+
+  // ---- One class at a time (phone) ----
+  const toTop = (top = 0) => window.scrollTo?.({ top, behavior: 'instant' });
+
+  function selectCourse(id) {
+    selectedCourseId = id;
+    selectedTopicId = null;
+    filters.courseId = id;
+  }
+
+  const isNarrowed = () => Boolean(filters.query.trim() || filters.types.length || filters.providers.length || filters.downloadedOnly);
+
+  function clearFilters() {
+    Object.assign(filters, emptyFilters(), { courseId: selectedCourseId });
+    searchInput.value = '';
+    for (const [node, isActive] of chips) node.classList.toggle('active', isActive());
+  }
+
+  /** A search over the list of classes is one step of Back, like in Google's apps. */
+  function noteSearch() {
+    if (leaveSearch || !isPhone() || selectedCourseId !== null || !isNarrowed()) return;
+    leaveSearch = openLayer(({ byBack }) => {
+      leaveSearch = null;
+      if (isNarrowed()) {
+        clearFilters();
+        renderContent();
+        toTop();
+      } else if (byBack) window.history.back(); // The search was already emptied by hand: this press means the page.
+    });
+  }
+
+  /** Back to the list as it was: a search or a filter made inside a class ends with it. */
+  function showList() {
+    leaveCourse = null;
+    clearFilters();
+    selectCourse(null);
+    renderSidebar();
+    renderContent();
+    toTop(listScroll);
+  }
+
+  function openCourse(id) {
+    listScroll = window.scrollY || 0;
+    selectCourse(id);
+    leaveCourse = openLayer(showList);
+    renderSidebar();
+    renderContent();
+    toTop();
+  }
+
+  function courseCard(course) {
+    const topics = course.topics || [];
+    const items = topics.reduce((n, t) => n + (t.materials || []).length, 0);
+    const about = [course.section, course.teacher].filter(Boolean).join(' · ');
+    return el('button', { class: 'course-card', dir: 'auto', onClick: () => openCourse(course.id) }, [
+      el('span', { class: 'cc-name' }, course.name || 'Untitled course'),
+      about ? el('span', { class: 'cc-about' }, about) : null,
+      el('span', { class: 'cc-count' }, el('bdi', { dir: 'ltr' }, `${items} ${items === 1 ? 'item' : 'items'}`))
+    ]);
+  }
+
+  /** The phone's extra controls say where we are. */
+  function renderPlace() {
+    root.classList.toggle('in-course', selectedCourseId !== null);
+    const course = (graph.courses || []).find((c) => c.id === selectedCourseId);
+    searchInput.setAttribute('placeholder', isPhone() ? (course ? 'Search this class…' : 'Search all classes…') : SEARCH_HINT);
+    mount(topicSelect, [
+      el('option', { value: '' }, 'All topics'),
+      ...(course?.topics || []).map((t) => el('option', { value: t.id }, `${t.title || 'Untitled topic'} (${(t.materials || []).length})`))
+    ]);
+    topicSelect.value = selectedTopicId || '';
   }
 
   // ---- Sidebar ----
@@ -109,6 +207,7 @@ export function renderViewer(loaded) {
       return el('div', {
         class: `course-item${active ? ' active' : ''}`,
         onClick: () => {
+          if (course.id === null && leaveCourse) return leaveCourse(); // Opened while this was a phone page.
           selectedCourseId = course.id;
           selectedTopicId = null;
           filters.courseId = course.id;
@@ -193,6 +292,7 @@ export function renderViewer(loaded) {
 
   // ---- Content ----
   function renderContent() {
+    renderPlace();
     const filtered = applyFilters(graph, filters);
 
     if (selectedTopicId) {
@@ -213,6 +313,13 @@ export function renderViewer(loaded) {
     if (selectedCourseId === null && !selectedTopicId) {
       if (report) nodes.push(report);
       nodes.push(statRow(counts, loaded.hasFiles));
+    }
+    const listOnly = isPhone() && selectedCourseId === null && !isNarrowed();
+    root.classList.toggle('course-list', listOnly);
+    if (listOnly) {
+      nodes.push(el('div', { class: 'course-cards' }, filtered.courses.map(courseCard)));
+      mount(content, nodes);
+      return;
     }
     for (const course of filtered.courses || []) {
       nodes.push(renderCourse(course));
@@ -283,7 +390,7 @@ export function renderViewer(loaded) {
       el('div', { class: 'material-title', dir: 'auto' }, mat.title || 'Untitled'),
       el('div', { class: 'material-meta' }, meta)
     ];
-    if (mat.description) body.push(el('div', { class: 'material-desc', dir: 'auto' }, mat.description));
+    if (mat.description) body.push(...longText(mat.description));
     if (mat.choices?.length) body.push(el('ul', { class: 'material-choices', dir: 'auto' }, mat.choices.map((c) => el('li', {}, c))));
     if (Array.isArray(mat.rubric?.criteria)) body.push(renderRubric(mat.rubric));
     for (const sub of mat.submissions || []) body.push(renderSubmission(sub, mat));
@@ -309,8 +416,22 @@ export function renderViewer(loaded) {
     if (!facts && sub.answer == null) return null;
     return el('div', { class: 'submission' }, [
       el('div', { class: 'small' }, [el('strong', {}, 'My work'), facts ? ` · ${facts}` : '']),
-      sub.answer != null ? el('div', { class: 'material-desc', dir: 'auto' }, sub.answer) : null
+      ...(sub.answer != null ? longText(sub.answer) : [])
     ]);
+  }
+
+  /** On a phone long text starts with a few lines and a button; on a computer it has a box of its own. */
+  function longText(value) {
+    const text = String(value);
+    const box = el('div', { class: 'material-desc', dir: 'auto' }, text);
+    const perLine = Math.max(28, ((window.innerWidth || 360) - 110) / 6.5);
+    if (text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0) <= 6) return [box];
+    const more = el('button', {
+      class: 'link-btn show-more',
+      onClick: () => { more.textContent = box.classList.toggle('whole') ? 'Show less' : 'Show all'; }
+    }, 'Show all');
+    box.classList.add('long');
+    return [box, more];
   }
 
   function renderAttachment(att) {
@@ -361,14 +482,23 @@ export function renderViewer(loaded) {
     return el('div', { class: 'course-hero' }, children);
   }
 
-  renderSidebar();
-  renderContent();
-
   const main = el('main', { class: 'main' }, [
     el('div', { class: 'main-inner' }, [toolbar, content])
   ]);
-  return el('div', { class: 'viewer' }, [sidebar, main]);
+  const root = el('div', { class: 'viewer' }, [sidebar, main]);
+  renderSidebar();
+  renderContent();
+  // Turned sideways or resized: the same place, laid out for the new width.
+  onPhoneChange(root, () => {
+    if (isPhone() && selectedCourseId !== null) leaveCourse ??= openLayer(showList, { under: true });
+    if (selectedTopicId) expandedSidebarCourses.add(selectedCourseId);
+    renderSidebar();
+    renderContent();
+  });
+  return root;
 }
+
+const SEARCH_HINT = 'Search courses, assignments, files…';
 
 function renderRubric({ criteria }) {
   const words = (...parts) => parts.filter((p) => p != null && p !== '').join(': ');

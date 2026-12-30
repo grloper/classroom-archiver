@@ -19,6 +19,8 @@ If someone sent you a `.zip` or `.json` archive, or a share link:
    - Open the **share link** you were given — it opens straight into the viewer.
 3. Browse courses in the sidebar, **search** across everything, and **filter** by
    item type or attachment source. Click a file to preview it.
+   On a phone you see the list of classes first; tap one to open it, and go back
+   with the arrow or your phone's Back button.
 
 Want to see it in action first? Click **“View live demo”** on the home page — it
 loads a sample classroom instantly.

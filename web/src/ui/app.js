@@ -5,6 +5,7 @@ import { toast } from './toast.js';
 import { renderLanding } from './landing.js';
 import { renderScraper } from './scraperView.js';
 import { renderViewer } from './viewer.js';
+import { listenForBack, openLayer, dropLayers } from './back.js';
 import { hasUnmarkedWork } from '../archive/format.js';
 import { importFile, importFromUrl, importFromShareData } from '../archive/importer.js';
 import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
@@ -19,6 +20,7 @@ export function startApp(rootEl) {
   appRoot = rootEl;
   initTheme();
   mount(appRoot, [renderTopbar(), (contentRoot = el('div', { class: 'content' }))]);
+  listenForBack();
   window.addEventListener('hashchange', route);
   // A fresh archive lives only in this tab until it is saved.
   window.addEventListener('beforeunload', (e) => {
@@ -31,7 +33,8 @@ export function startApp(rootEl) {
 function renderTopbar() {
   const actions = el('div', { class: 'topbar-actions' });
   const bar = el('header', { class: 'topbar' }, [
-    el('div', { class: 'brand', onClick: () => navigate('#/') }, [
+    // Asked before the address changes, so that a Cancel leaves everything where it is.
+    el('div', { class: 'brand', onClick: () => { if (mayLeave()) navigate('#/'); } }, [
       el('div', { class: 'brand-mark' }, icon('archive', { size: 20 })),
       el('div', { class: 'brand-name' }, config.appName),
       el('span', { class: 'brand-badge' }, `v${config.version}`)
@@ -49,17 +52,18 @@ function refreshTopbarActions(bar = appRoot?._topbar) {
   if (!bar) return;
   const actions = bar._actions;
   const children = [];
+  bar.classList.toggle('has-archive', Boolean(state.loaded));
   if (state.loaded) {
-    children.push(el('button', { class: 'btn subtle sm', onClick: openExportMenu }, [icon('download', { size: 16 }), 'Export']));
-    children.push(el('button', { class: 'btn subtle sm', onClick: openShare }, [icon('share', { size: 16 }), 'Share']));
-    children.push(el('button', { class: 'btn ghost sm', onClick: closeArchive, title: 'Close archive' }, [icon('x', { size: 16 })]));
+    children.push(el('button', { class: 'btn subtle sm', onClick: openExportMenu }, [icon('download', { size: 16 }), el('span', { class: 'btn-label' }, 'Export')]));
+    children.push(el('button', { class: 'btn subtle sm', onClick: openShare }, [icon('share', { size: 16 }), el('span', { class: 'btn-label' }, 'Share')]));
+    children.push(el('button', { class: 'btn ghost sm', onClick: closeArchive, title: 'Close archive', 'aria-label': 'Close archive' }, [icon('x', { size: 16 })]));
   }
   children.push(themeButton());
   mount(actions, children);
 }
 
 function themeButton() {
-  const btn = el('button', { class: 'icon-btn', title: 'Toggle theme' }, icon(currentTheme() === 'dark' ? 'sun' : 'moon', { size: 18 }));
+  const btn = el('button', { class: 'icon-btn', title: 'Toggle theme', 'aria-label': 'Toggle theme' }, icon(currentTheme() === 'dark' ? 'sun' : 'moon', { size: 18 }));
   btn.addEventListener('click', () => { toggleTheme(); mount(btn, icon(currentTheme() === 'dark' ? 'sun' : 'moon', { size: 18 })); });
   return btn;
 }
@@ -103,6 +107,7 @@ async function route() {
       return undefined;
     }
   }
+  dropLayers();
   shown += 1;
   state.hash = location.hash;
   state.wizard = null;
@@ -129,22 +134,30 @@ async function route() {
 
   if (path === '/view') {
     if (params.get('data')) {
-      return loadInto(() => importFromShareData(params.get('data')), 'Opening shared archive…');
+      return loadInto(() => importFromShareData(params.get('data')), 'Opening shared archive…', { link: true });
     }
     if (params.get('src')) {
-      return loadInto((options) => importFromUrl(params.get('src'), options), 'Loading archive…');
+      return loadInto((options) => importFromUrl(params.get('src'), options), 'Loading archive…', { link: true });
     }
-    if (state.loaded) {
-      try {
-        return show(renderViewer(state.loaded));
-      } catch (err) {
-        console.error(err);
-        toast('This archive cannot be shown. Its index does not look like one of ours.', 'error', 6000);
-      }
-    }
+    if (state.loaded && showViewer()) return undefined;
   }
 
-  // Landing / Import view if no active archive
+  showLanding();
+}
+
+function showViewer() {
+  try {
+    show(renderViewer(state.loaded));
+    return true;
+  } catch (err) {
+    console.error(err);
+    toast('This archive cannot be shown. Its index does not look like one of ours.', 'error', 6000);
+    return false;
+  }
+}
+
+/** Landing / import page, when there is no archive to show. */
+function showLanding() {
   setLoaded(null);
   show(renderLanding({
     onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
@@ -154,7 +167,8 @@ async function route() {
   }));
 }
 
-async function loadInto(loader, message) {
+/** `link`: the address itself names the archive. It stays, so a reload opens it again and Back leaves it. */
+async function loadInto(loader, message, { link = false } = {}) {
   if (!mayLeave()) return;
   const mine = (shown += 1);
   const screen = loadingScreen(message);
@@ -166,7 +180,11 @@ async function loadInto(loader, message) {
       return;
     }
     setLoaded(loaded);
-    if (location.hash !== '#/view') {
+    if (link) {
+      if (!showViewer()) showLanding();
+    } else if (location.hash === '#/demo' && location.replace) {
+      location.replace('#/view'); // Back must not land on the demo again, which would only reopen it.
+    } else if (location.hash !== '#/view') {
       location.hash = '#/view';
     } else {
       await route();
@@ -175,13 +193,7 @@ async function loadInto(loader, message) {
     if (mine !== shown) return;
     console.error(err);
     toast(err.message || 'Could not open that archive.', 'error', 6000);
-    setLoaded(null);
-    show(renderLanding({
-      onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
-      onUrl: (url) => navigate(`#/view?src=${encodeURIComponent(url)}`),
-      onDemo: () => navigate('#/demo'),
-      onScrape: () => navigate('#/scrape')
-    }));
+    showLanding();
   }
 }
 
@@ -199,6 +211,7 @@ function closeArchive() {
 
 function show(node) {
   mount(contentRoot, node);
+  window.scrollTo?.(0, 0); // On a phone the page itself scrolls, and the last page may have been long.
 }
 
 function loadingScreen(message) {
@@ -239,7 +252,7 @@ function openExportMenu() {
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
         triggerDownload(blob, suggestFilename(loaded.archive, 'zip'));
-        overlay.remove();
+        overlay._close();
         loaded.exported = true;
         const lost = problems ? problems.missing.length + problems.damaged.length : 0;
         if (lost) toast(`Saved, but ${lost} files were already missing or damaged in the archive you opened. The report lists them.`, 'error', 9000);
@@ -260,17 +273,17 @@ function openExportMenu() {
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
         triggerDownload(blob, suggestFilename(loaded.archive, 'zip').replace(/\.zip$/, '-to-share.zip'));
-        overlay.remove();
+        overlay._close();
         if (lost) toast(`Copy for sharing downloaded, but ${lost} files are missing or damaged in the archive you opened. The report inside lists them.`, 'error', 9000);
         else toast('Copy for sharing downloaded.', 'success');
       } catch (err) {
         toast(err.message, 'error', 6000);
-        overlay.remove();
+        overlay._close();
       }
     }),
     exportOption('file', 'Download .json', 'The text and links only, no files. It also holds your grades, your own work and your account, so keep it to yourself.', (btn) => {
       triggerDownload(exportJson(loaded.archive), suggestFilename(loaded.archive, 'json'));
-      overlay.remove();
+      overlay._close();
       toast('JSON downloaded.', 'success');
     })
   ]);
@@ -307,7 +320,7 @@ async function openShare() {
 function linkRow(url) {
   const input = el('input', {
     type: 'text', value: url, readonly: true,
-    style: { flex: '1', height: '40px', padding: '0 12px', fontSize: '13px', border: '1px solid var(--border)', borderRadius: '8px', background: 'var(--bg-sunken)', color: 'var(--text)' },
+    style: { flex: '1', minWidth: '0', height: '40px', padding: '0 12px', fontSize: '13px', border: '1px solid var(--border)', borderRadius: '8px', background: 'var(--bg-sunken)', color: 'var(--text)' },
     onClick: (e) => e.target.select()
   });
   const copyBtn = el('button', { class: 'btn primary', onClick: async () => {
@@ -333,13 +346,14 @@ function exportOption(iconName, title, desc, onClick) {
 
 function modalShell(title) {
   const overlay = el('div', { class: 'modal-overlay' });
-  const close = () => overlay.remove();
+  const close = openLayer(() => overlay.remove());
+  overlay._close = close;
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-  const body = el('div', { style: { padding: '18px' } });
-  const modal = el('div', { class: 'modal', style: { width: 'min(560px, 100%)' } }, [
+  const body = el('div', { class: 'modal-text', style: { padding: '18px' } });
+  const modal = el('div', { class: 'modal small-modal', style: { width: 'min(560px, 100%)' } }, [
     el('div', { class: 'modal-head' }, [
       el('div', { class: 'm-title' }, title),
-      el('button', { class: 'icon-btn', onClick: close }, icon('x', { size: 18 }))
+      el('button', { class: 'icon-btn', onClick: close, title: 'Close', 'aria-label': 'Close' }, icon('x', { size: 18 }))
     ]),
     body
   ]);

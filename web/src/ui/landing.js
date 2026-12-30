@@ -68,7 +68,7 @@ function urlRow(handlers) {
     type: 'url',
     placeholder: 'https://…/my-archive.zip',
     style: {
-      flex: '1', height: '42px', padding: '0 12px', fontSize: '15px',
+      flex: '1', minWidth: '0', height: '42px', padding: '0 12px', fontSize: '15px',
       border: '1px solid var(--border)', borderRadius: '10px', background: 'var(--bg-elev)', color: 'var(--text)'
     },
     onKeydown: (e) => { if (e.key === 'Enter') go(); }

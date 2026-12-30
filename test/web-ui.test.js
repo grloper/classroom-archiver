@@ -30,8 +30,8 @@ function school(google) {
 }
 
 let copies = 0;
-async function open(use) {
-  const page = installPage();
+async function open(use, device) {
+  const page = installPage(device);
   const google = { log: [], slow: 0, answer: null };
   const realFetch = globalThis.fetch;
   globalThis.fetch = school(google);
@@ -260,3 +260,174 @@ test('signing in again keeps the chosen class for the same person, and clears it
   await signIn();
   assert.equal(page.root.querySelector('.course-picker-trigger').textContent, 'All courses (2)');
 }));
+
+const onScreen = (page, name) => page.root.all((e) => e.classList.contains(name));
+const archiveBoth = async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => /Alpha/.test(page.text()) && onScreen(page, 'viewer').length === 1);
+};
+const back = async (page) => { globalThis.history.back(); await page.pause(20); };
+
+test('on a phone: the classes first, then one class, and Back goes one step at a time', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => onScreen(page, 'course-card').length === 2);
+  assert.equal(onScreen(page, 'material').length, 0, 'the list shows classes, not their items');
+
+  page.button(/Beta/).click();
+  assert.match(page.text(), /Work of Beta/);
+  assert.doesNotMatch(page.text(), /Work of Alpha/);
+  onScreen(page, 'attach')[0].click();
+  assert.ok(page.body.querySelector('.modal'), 'the file is open');
+
+  await back(page);
+  assert.equal(page.body.querySelector('.modal'), null, 'Back closes the file');
+  assert.match(page.text(), /Work of Beta/, 'and the class stays');
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'Back again: the classes');
+  assert.deepEqual(page.questions, [], 'nothing was left, so nothing was asked');
+
+  page.button(/Alpha/).click();
+  onScreen(page, 'back-btn')[0].click();
+  await page.pause(20);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'the arrow does the same');
+  page.answers.push(false);
+  await back(page);
+  assert.equal(page.questions.length, 1, 'one more Back would lose the archive, so it asks');
+  assert.equal(onScreen(page, 'course-card').length, 2);
+}, { phone: true }));
+
+test('on a phone: a search looks in every class, and a file closed by its own button leaves Back as it was', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => onScreen(page, 'course-card').length === 2);
+  const search = page.root.all((e) => e.getAttribute('type') === 'search')[0];
+  search.value = 'work of';
+  await search.fire('input');
+  assert.match(page.text(), /Work of Alpha.*Work of Beta/s);
+  search.value = '';
+  await search.fire('input');
+
+  page.button(/Alpha/).click();
+  onScreen(page, 'attach')[0].click();
+  page.body.all((e) => e.classList.contains('modal-close'))[0].click();
+  await page.pause(20);
+  assert.equal(page.body.querySelector('.modal'), null);
+  assert.match(page.text(), /Work of Alpha/, 'the class is still open');
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'one Back leads to the classes');
+}, { phone: true }));
+
+test('on a computer: every class and item on one page, as before', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => /Work of Alpha.*Work of Beta/s.test(page.text()));
+  assert.equal(onScreen(page, 'course-card').length, 0);
+}));
+
+test('on a phone: a search made inside a class ends with it, and the logo with Cancel leaves the class open', () => open(async (page) => {
+  await page.signIn();
+  await page.choose('');
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.button(/Open and save it/).click();
+  await page.until(() => onScreen(page, 'course-card').length === 2);
+
+  page.button(/Alpha/).click();
+  const search = page.root.all((e) => e.getAttribute('type') === 'search')[0];
+  search.value = 'nothing like this';
+  await search.fire('input');
+  page.button(/^Assignment$/).click();
+  assert.match(page.text(), /No matching items/);
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2, 'the whole list is back');
+  assert.equal(search.value, '');
+  assert.equal(page.button(/^Assignment$/).classList.contains('active'), false);
+
+  page.button(/Beta/).click();
+  page.answers.push(false);
+  onScreen(page, 'brand')[0].click();
+  await page.pause(20);
+  assert.equal(page.questions.length, 1);
+  assert.match(page.text(), /Work of Beta/, 'still in the same class');
+}, { phone: true }));
+
+test('a link to an archive: Back leaves it instead of opening it again, and its address stays for a reload', () => open(async (page, google) => {
+  google.answer = (url) => url.hostname === 'files.example' && answerJson({ courses: [{ id: 'c', name: 'Linked class', topics: [{ id: 't', title: 'T', materials: [{ id: 'm', title: 'Linked item', type: 'material', attachments: [], submissions: [{ state: 'TURNED_IN', answer: ['one', 'two'] }] }] }] }] });
+  await page.go('#/');
+  await page.go('#/view?src=https%3A%2F%2Ffiles.example%2Fa.json');
+  await page.until(() => /Linked class/.test(page.text()));
+  assert.match(page.hash, /src=/);
+  const asked = google.log.length;
+  await back(page);
+  assert.match(page.text(), /Open an archive/);
+  assert.equal(google.log.length, asked, 'nothing was loaded again');
+}, { phone: true }));
+
+test('on a phone: Back ends a search over all classes, and only then leaves', () => open(async (page) => {
+  await archiveBoth(page);
+  const search = page.root.all((e) => e.getAttribute('type') === 'search')[0];
+  for (const text of ['w', 'work of beta']) { search.value = text; await search.fire('input'); }
+  onScreen(page, 'attach')[0].click();
+  await back(page);
+  assert.equal(page.body.querySelector('.modal'), null);
+  assert.equal(search.value, 'work of beta', 'the file closed, the search stays');
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2);
+  assert.equal(search.value, '');
+  assert.deepEqual(page.questions, []);
+
+  search.value = 'x';
+  await search.fire('input');
+  search.value = '';
+  await search.fire('input');
+  page.answers.push(false);
+  await back(page);
+  await page.pause(20);
+  assert.equal(page.questions.length, 1, 'emptied by hand: the next Back means the page, not nothing');
+}, { phone: true }));
+
+test('turned to a phone while a file is open: Back closes the file, then the class', () => open(async (page) => {
+  await archiveBoth(page);
+  onScreen(page, 'course-item').find((e) => /Beta/.test(e.textContent)).click();
+  onScreen(page, 'attach')[0].click();
+  page.turn(true);
+  assert.ok(page.body.querySelector('.modal'));
+  await back(page);
+  assert.equal(page.body.querySelector('.modal'), null);
+  assert.match(page.text(), /Work of Beta/);
+  await back(page);
+  assert.equal(onScreen(page, 'course-card').length, 2);
+  assert.deepEqual(page.questions, []);
+}));
+
+test('Cancel is asked once, also when Back leads to a class that was open before', () => open(async (page) => {
+  await archiveBoth(page);
+  page.button(/Alpha/).click();
+  page.button(/Export/).click();
+  page.answers.push(true);
+  await page.go('#/scrape');
+  await page.signIn();
+  await page.button(/Start archiving/).click();
+  await page.finish();
+  page.questions.length = 0;
+  page.answers.push(false, false, false, false);
+  await back(page);
+  await page.pause(100);
+  assert.equal(page.questions.length, 1);
+  assert.match(page.text(), /Open and save it/, 'the new archive is still here');
+}, { phone: true }));
+

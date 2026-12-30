@@ -7,6 +7,7 @@ class Node {
   get firstChild() { return this.childNodes[0] || null; }
   append(...nodes) { nodes.forEach((n) => this.appendChild(n)); }
   appendChild(node) { node.remove(); this.childNodes.push(node); node.parent = this; return node; }
+  get isConnected() { let top = this; while (top.parent) top = top.parent; return Boolean(top.isPage); }
   removeChild(node) { this.childNodes = this.childNodes.filter((n) => n !== node); node.parent = null; return node; }
   remove() { this.parent?.removeChild(this); }
   get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
@@ -46,8 +47,11 @@ class Element extends Node {
   focus() {} select() {} scrollTo() {}
 }
 
+/** Whoever wants to know that the screen was turned; the app's modules live longer than one page. */
+const turned = new Set();
+
 /** Puts the page in place of Node's globals. `restore()` takes it away again. */
-export function installPage() {
+export function installPage({ phone = false } = {}) {
   const page = {
     questions: [], answers: [], saved: [], signIns: [], store: new Map(), listeners: {}, hash: '',
     /** What Google's window answers next: a token, an { error }, or nothing until `answerSignIn`. */
@@ -75,17 +79,34 @@ export function installPage() {
     set hash(value) {
       const next = value.startsWith('#') ? value : `#${value}`;
       if (next === page.hash) return;
-      page.hash = next;
-      setTimeout(() => page.listeners.hashchange?.forEach((l) => l()), 0);
-    }
+      visits.splice(at + 1, Infinity, { hash: next, state: null });
+      moveTo(at + 1);
+    },
+    replace(value) { visits[at] = { hash: value, state: null }; moveTo(at); }
+  };
+  // The pages behind the Back button. A step to another address also tells the app that the address changed.
+  const visits = [{ hash: '', state: null }];
+  let at = 0;
+  const moveTo = (next) => {
+    const moved = visits[next].hash !== page.hash;
+    at = next;
+    page.hash = visits[at].hash;
+    setTimeout(() => ['popstate', ...(moved ? ['hashchange'] : [])].forEach((type) => page.listeners[type]?.forEach((l) => l())), 0);
+  };
+  const history = {
+    get state() { return visits[at].state; },
+    replaceState(state) { visits[at] = { hash: page.hash, state }; },
+    pushState(state) { visits.splice(at + 1, Infinity, { hash: page.hash, state }); at += 1; },
+    go(steps) { if (visits[at + steps]) setTimeout(() => moveTo(at + steps), 0); },
+    back() { this.go(-1); }
   };
   const { setTimeout: realTimeout } = globalThis;
   const globals = {
     // A page is closed long before some of its timers end; they must not keep the tests running.
     setTimeout: (act, ms) => { const timer = realTimeout(act, ms); if (ms > 1000) timer.unref(); return timer; },
-    Node, document, google, location, window: globalThis,
+    Node, document, google, location, history, window: globalThis,
     localStorage: { getItem: (k) => page.store.get(k) ?? null, setItem: (k, v) => page.store.set(k, String(v)) },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (query) => ({ get matches() { return phone && query.includes('max-width'); }, addEventListener: (_, act) => turned.add(act) }),
     addEventListener: (type, listener) => (page.listeners[type] ||= []).push(listener),
     confirm: (question) => { page.questions.push(question); return page.answers.shift() ?? true; }
   };
@@ -96,7 +117,9 @@ export function installPage() {
   URL.revokeObjectURL = () => {};
 
   page.root = document.createElement('div');
+  page.root.isPage = true;
   page.body = document.body;
+  page.turn = (toPhone) => { phone = toPhone; turned.forEach((act) => act()); };
   page.text = () => page.root.textContent;
   page.button = (label) => [page.root, page.body].flatMap((r) => r.all((e) => e.tag === 'button' && label.test(e.textContent) && e.shown))[0];
   page.pause = (ms = 5) => new Promise((resolve) => { setTimeout(resolve, ms); });
