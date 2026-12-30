@@ -289,7 +289,8 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   background: var(--primary-soft); color: var(--primary-strong);
 }
 .material-icon.announcement { background: var(--success-soft); color: var(--success); }
-.material-icon.material { background: var(--bg-sunken); color: var(--text-muted); }
+/* Its kind is also called “material”, so the card’s own look is taken off again. */
+.material-icon.material { margin: 0; padding: 0; border: 0; border-radius: 9px; box-shadow: none; background: var(--bg-sunken); color: var(--text-muted); }
 .material-body { flex: 1; min-width: 0; }
 .material-title { font-size: 15.5px; font-weight: 650; }
 .material-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -403,6 +404,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   color: var(--warning); font-size: 13.5px;
 }
 .notice.info { background: var(--primary-soft); border-color: color-mix(in srgb, var(--primary) 30%, transparent); color: var(--primary-strong); }
+.notice svg { flex-shrink: 0; }
 .notice a { color: inherit; font-weight: 700; text-decoration: underline; }
 
 .spin { animation: spin 1s linear infinite; }
