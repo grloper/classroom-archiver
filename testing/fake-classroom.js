@@ -98,6 +98,10 @@ const files = {
   alwaysCorrupt: blob('תמיד פגום.pdf', 'application/pdf', pdf('x'), { trouble: 'corrupt-always' }),
   hugeDoc: doc('ספר שלם', 'document', { tooBig: ['pdf', 'wordprocessingml'] }),
   halfDoc: doc('מסמך עם תמונות', 'document', { tooBig: ['wordprocessingml'] }),
+  byDownload: blob('הורדה.pdf', 'application/pdf', pdf('Behind a download address')),
+  byRedirect: blob('מתוך מסמך.pdf', 'application/pdf', pdf('Behind a redirect')),
+  inText: doc('מסמך שכתוב בהודעה', 'document'),
+  inText2: blob('קובץ שכתוב בהודעה.pdf', 'application/pdf', pdf('Written in the text')),
   // Links to other files.
   keyed: blob('קובץ ישן.pdf', 'application/pdf', pdf('Needs a resource key'), { resourceKey: '0-abcKEY' }),
   shortcut: { name: 'קיצור', mimeType: `${G}shortcut`, target: 'worksheet' },
@@ -158,7 +162,16 @@ const bio = {
   ],
   courseWorkMaterial: [
     { id: 'mat1', title: 'תרגיל', topicId: 't1', creationTime: time(3), materials: [drive('worksheet')] },
-    { id: 'mat2', title: '', creationTime: time(4) }
+    { id: 'mat2', title: '', creationTime: time(4) },
+    { // Files at Google that are not attached as files.
+      id: 'mat3', title: 'קבצים מאחורי קישורים', creationTime: time(5),
+      description: `קראו לפני השיעור (https://docs.google.com/document/d/${id('inText')}/edit?usp=sharing), ואז drive.google.com/open?id=${id('inText2')}.\n` +
+        `שוב אותו קובץ: https://docs.google.com/document/d/${id('inText')}/edit וגם https://drive.google.com/file/d/${id('forbidden')}/view!`,
+      materials: [
+        { link: { url: `https://drive.usercontent.google.com/download?id=${id('byDownload')}&export=download`, title: 'הורדה ישירה' } },
+        { link: { url: `https://www.google.com/url?q=${encodeURIComponent(`https://drive.google.com/file/d/${id('byRedirect')}/view`)}&sa=D`, title: 'קישור מתוך מסמך' } }
+      ]
+    }
   ],
   announcements: Array.from({ length: 23 }, (_, i) => ({
     id: `a${i}`, text: `הודעה ${i} לכיתה\n${'טקסט ארוך של הודעה. '.repeat(i * 20)}סוף ההודעה ${i}`, creationTime: time(i), state: 'PUBLISHED',

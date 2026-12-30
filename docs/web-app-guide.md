@@ -63,7 +63,8 @@ setup below (about 2 minutes, free).
 2. Paste your **Client ID** (only asked the first time — it’s remembered), then
    **Sign in with Google**. Approve the read-only permissions.
 3. Optionally paste a single **Classroom URL** to archive just that course, and
-   choose whether to **download attached Drive files**.
+   choose whether to **download attached Drive files**. Drive files that a post only
+   links to, in its title or text, count as attached.
 4. Click **Start archiving**. Watch the progress log. **Stop** keeps what was
    read, and **Continue** goes on from there.
 5. When it finishes you get a **report**: how much Google returned, how much is

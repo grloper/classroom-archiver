@@ -335,7 +335,7 @@ const SHARED = {
   course: ['id', 'name', 'url', 'teacher', 'created_at', 'section', 'description', 'room'],
   topic: ['id', 'title', 'synthetic'],
   item: ['id', 'title', 'description', 'type', 'due_date', 'source_url', 'url', 'alternateLink', 'created_at', 'updated_at', 'state', 'max_points', 'choices'],
-  attachment: ['id', 'parent_id', 'folder_path', 'filename', 'title', 'mime_type', 'provider', 'file_id', 'source_url', 'download_url', 'status', 'bytes', 'skipped_reason'],
+  attachment: ['id', 'parent_id', 'from_text', 'folder_path', 'filename', 'title', 'mime_type', 'provider', 'file_id', 'source_url', 'download_url', 'status', 'bytes', 'skipped_reason'],
   saved: ['local_path', 'sha256', 'modified_at', 'google_type', 'code', 'reason', 'help', 'retryable'],
   file: ['label', 'filename', 'mime_type', 'local_path', 'bytes', 'sha256'],
   list: ['list', 'course', 'course_id', 'state', 'count', 'code', 'reason'],

@@ -19,7 +19,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
  */
 export function renderReport(archive, { integrity = null, open = false } = {}) {
   const { report, graph } = archive;
-  const { totals, problems, fromFolders } = summarize(graph);
+  const { totals, problems, fromFolders, fromText } = summarize(graph);
   const orphans = (graph.courses || []).flatMap((c) => c.topics || []).flatMap((t) => t.materials || []).filter((m) => m.synthetic).length;
   const badLists = (report?.lists || []).filter((l) => l.state === 'failed' || l.state === 'partial');
   const broken = integrity ? integrity.missing.length + integrity.damaged.length : 0;
@@ -43,6 +43,7 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
     : '';
   const extra = [
     fromFolders ? plural(fromFolders, 'file') + ' found inside Drive folders' : '',
+    fromText ? plural(fromText, 'Drive file') + ' linked in the text' : '',
     orphans ? 'your work on ' + plural(orphans, 'assignment that is gone', 'assignments that are gone') : ''
   ].filter(Boolean).join(' and ');
   const states = [

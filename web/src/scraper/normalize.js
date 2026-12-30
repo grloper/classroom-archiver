@@ -115,6 +115,36 @@ function normalizeDriveAttachment(materialId, raw) {
   });
 }
 
+/**
+ * Files at Google that a teacher only wrote into the text. They are saved like attached ones: once
+ * an account is closed, the address alone is worth nothing. `have` are ids that are attached anyway.
+ */
+export function driveLinksInText(text, have = []) {
+  const seen = new Set(have);
+  const found = [];
+  for (const word of String(text || '').split(/[\s<>"“”|]+/)) {
+    const at = word.search(/https?:\/\/|(?:drive|docs|sheets|slides|script|jamboard|vids)\.google\.com\//i);
+    if (at < 0) continue;
+    let end = word.length;
+    while (/[^\w/=&-]/.test(word[end - 1])) end -= 1; // The full stop or bracket after it.
+    const url = /^http/i.test(word.slice(at)) ? word.slice(at, end) : `https://${word.slice(at, end)}`;
+    const fileId = extractDriveFileId(url);
+    if (!fileId || seen.has(fileId)) continue;
+    seen.add(fileId);
+    found.push({ fileId, url });
+  }
+  return found;
+}
+
+/** What is attached to an item, then what its title and text only link to. */
+function attachmentsOf(raw, materialId) {
+  const attached = extractAttachments(raw.materials, materialId);
+  const linked = driveLinksInText(`${raw.title || ''}\n${raw.description || raw.text || ''}`, attached.map((a) => a.file_id));
+  return [...attached, ...linked.map(({ fileId, url }) => ({
+    ...normalizeDriveAttachment(materialId, { id: fileId, title: 'Drive file linked in the text', alternateLink: url }), from_text: true
+  }))];
+}
+
 function normalizeLinkAttachment(materialId, link) {
   const url = link.url || link.href || '';
   const fileId = extractDriveFileId(url);
@@ -200,7 +230,7 @@ export function describeSubmission(sub) {
 
 export function normalizeCourseWork(courseId, courseWork, submissions = [], rubric = null) {
   const id = `${courseId}:courseWork:${courseWork.id}`;
-  const attachments = extractAttachments(courseWork.materials, id);
+  const attachments = attachmentsOf(courseWork, id);
 
   for (const sub of submissions || []) {
     const subAttachments = sub.assignmentSubmission?.attachments || [];
@@ -243,7 +273,7 @@ export function normalizeCourseWorkMaterial(courseId, material) {
     source_url: material.alternateLink || null,
     ...common(material),
     raw: material,
-    attachments: extractAttachments(material.materials, id)
+    attachments: attachmentsOf(material, id)
   };
 }
 
@@ -261,6 +291,6 @@ export function normalizeAnnouncement(courseId, announcement) {
     source_url: announcement.alternateLink || null,
     ...common(announcement),
     raw: announcement,
-    attachments: extractAttachments(announcement.materials, id)
+    attachments: attachmentsOf(announcement, id)
   };
 }

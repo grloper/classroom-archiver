@@ -29,9 +29,11 @@ export function summarize(graph) {
   const totals = Object.fromEntries(STATES.map((s) => [s, 0]));
   const problems = [];
   let fromFolders = 0;
+  let fromText = 0;
   let files = 0;
   eachAttachment(graph, (a, where) => {
     if (a.parent_id) fromFolders += 1;
+    else if (a.from_text) fromText += 1;
     files += (a.downloaded_files || []).filter((f) => f.label !== 'shortcut').length;
     const state = STATES.includes(a.status) ? a.status : 'pending';
     totals[state] += 1;
@@ -41,7 +43,7 @@ export function summarize(graph) {
       reason: a.reason || a.skipped_reason || '', help: a.help || '', retryable: Boolean(a.retryable), url: a.source_url || null
     });
   });
-  return { totals, problems, files, fromFolders };
+  return { totals, problems, files, fromFolders, fromText };
 }
 
 /**
@@ -55,10 +57,10 @@ export function buildReport(graph, { lists = [], google = null } = {}) {
     for (const topic of course.topics || []) {
       if (!topic.synthetic) inArchive.topics += 1;
       inArchive.items += topic.materials.filter((m) => !m.synthetic).length;
-      for (const item of topic.materials) inArchive.attachments += item.attachments.filter((a) => !a.parent_id).length;
+      for (const item of topic.materials) inArchive.attachments += item.attachments.filter((a) => !a.parent_id && !a.from_text).length;
     }
   }
-  const { totals, files, fromFolders } = summarize(graph);
+  const { totals, files, fromFolders, fromText } = summarize(graph);
   const badLists = lists.filter((l) => l.state === 'failed' || l.state === 'partial');
   const countsMatch = !google || Object.keys(inArchive).every((k) => google[k] === inArchive[k]);
   return {
@@ -70,6 +72,7 @@ export function buildReport(graph, { lists = [], google = null } = {}) {
     attachments: totals,
     files,
     files_from_folders: fromFolders,
+    files_from_text: fromText,
     lists,
     google_limits: GOOGLE_LIMITS
   };

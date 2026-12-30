@@ -22,6 +22,8 @@
 - A linked site that never stops sending no longer keeps the archive from ending.
 - Drive files are also found behind download addresses and behind links copied out of
   Docs or Gmail; these were kept as plain links before.
+- Drive files that a teacher only wrote into the title or text of a post are saved too,
+  with the note “Linked in the text”.
 - The local server answers its own page only, opens documents but not programs,
   and the sign-in of the local engine accepts only the answer to its own question.
   Update if you use the local engine.

@@ -453,6 +453,7 @@ export function renderViewer(loaded) {
     // Whatever the archive says about it, the button names the site that it leads to.
     const host = downloaded ? '' : linkHost(att.source_url) || linkHost(att.download_url);
     if (host && !sub.endsWith(`opens ${host}`) && !underGoogle(host)) sub = `${sub} · opens ${host}`;
+    if (att.from_text) sub = `Linked in the text · ${sub}`;
     if (att.folder_path) sub = `In ${att.folder_path} · ${sub}`;
     if (isSubmission) sub = `Submission · ${sub}`;
 
