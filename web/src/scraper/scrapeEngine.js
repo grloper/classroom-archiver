@@ -25,6 +25,7 @@ import {
   normalizeCourse, normalizeTopic, normalizeCourseWork, normalizeCourseWorkMaterial, normalizeAnnouncement
 } from './normalize.js';
 import { fingerprint } from '../util/checksum.js';
+import { isPrivateHost, parseUrl, safeUrl } from '../util/links.js';
 import { config as defaultConfig } from '../../config.js';
 
 const noop = () => {};
@@ -344,8 +345,13 @@ async function fetchOne(session, attachment, known, signal) {
   }
   const why = REASONS[LINK_REASONS[attachment.provider] || 'unknown_kind'];
   if (!url) return { state: 'failed', files: [], ...why };
-  return { state: 'link_only', files: [await shortcut(url, attachment.title || attachment.provider)], ...why };
+  // Only a web address: a double click must not open a folder on somebody's server.
+  const files = safeUrl(url) ? [await shortcut(url, attachment.title || attachment.provider)] : [];
+  return { state: 'link_only', files, ...why };
 }
+
+/** A linked site could send without end. Files that Google keeps have no such limit. */
+export const LINKED_FILE = { bytes: 2 * 1024 ** 3, minutes: 120 };
 
 const FILE_LINK = /\.(pdf|docx?|pptx?|xlsx?|odt|ods|odp|rtf|csv|txt|epub|zip|rar|7z|png|jpe?g|gif|webp|svg|mp3|m4a|wav|mp4|mov|webm)$/i;
 
@@ -364,19 +370,23 @@ function nameFromUrl(url) {
  * be read, or {} when it is an ordinary page.
  */
 async function tryDirectFile(url, attachment, signal) {
-  if (!/^https?:\/\//i.test(url || '')) return {};
+  // Anyone in the class can post a link, also one to a device in the home of whoever makes the archive.
+  if (!safeUrl(url) || isPrivateHost(parseUrl(url).hostname)) return {};
   const isFile = FILE_LINK.test(nameFromUrl(url));
   for (let attempt = 0; ; attempt += 1) {
     const watch = stallWatch(signal, 30_000);
     let started = false;
     let busy = false;
+    let endless = false;
+    const enough = () => { endless = true; watch.stop(); };
+    const clock = setTimeout(enough, LINKED_FILE.minutes * 60_000);
     try {
       const res = await fetch(url, { signal: watch.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
       const mimeType = (res.headers.get('content-type') || '').split(';')[0].trim();
       busy = res.status === 429 || res.status >= 500;
       if (res.ok && mimeType && !/html/i.test(mimeType)) {
         started = true;
-        const blob = await readBlob(res, { parts: [], size: 0 }, watch);
+        const blob = await readBlob(res, { parts: [], size: 0 }, watch, (bytes) => { if (bytes > LINKED_FILE.bytes) enough(); });
         const { size, sha256, crc32 } = await fingerprint(blob);
         const name = withExtension(attachment.title || nameFromUrl(url) || 'file', mimeType);
         return { file: { label: 'original', name, mimeType, blob, bytes: size, sha256, crc32 } };
@@ -387,8 +397,10 @@ async function tryDirectFile(url, attachment, signal) {
       if (isAbort(err, signal)) throw abortError();
       busy = started || watch.stalled; // Otherwise the site does not let another page read it.
     } finally {
+      clearTimeout(clock);
       watch.done();
     }
+    if (endless) return { code: 'linked_file_endless' };
     if (busy && attempt < 2) {
       await sleep(1000 * 2 ** attempt, signal);
       continue;

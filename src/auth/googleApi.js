@@ -1,11 +1,11 @@
 import fs from 'fs-extra';
-import path from 'node:path';
-import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { google } from 'googleapis';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { config } from '../config.js';
+import { startLoopbackReceiver } from './loopback.js';
+import { writePrivateJson } from '../utils/privateFile.js';
 
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/classroom.courses.readonly',
@@ -46,11 +46,6 @@ async function loadCredentials(activeConfig) {
   return normalizeCredentials({}, activeConfig);
 }
 
-async function saveToken(tokenPath, token) {
-  await fs.ensureDir(path.dirname(tokenPath));
-  await fs.writeJson(tokenPath, token, { spaces: 2 });
-}
-
 function openInSystemBrowser(url) {
   const platform = process.platform;
   const command =
@@ -70,64 +65,6 @@ function openInSystemBrowser(url) {
   } catch {
     return false;
   }
-}
-
-async function startLoopbackReceiver() {
-  let resolveCode;
-  let rejectCode;
-  const codePromise = new Promise((resolve, reject) => {
-    resolveCode = resolve;
-    rejectCode = reject;
-  });
-
-  let closed = false;
-  const close = () => {
-    if (!closed) {
-      closed = true;
-      server.close();
-    }
-  };
-
-  const server = http.createServer((request, response) => {
-    const url = new URL(request.url, 'http://localhost');
-    const code = url.searchParams.get('code');
-    const error = url.searchParams.get('error');
-
-    if (error) {
-      response.writeHead(400, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<h1>Google authorization failed</h1><p>You can close this tab.</p>');
-      rejectCode(new Error(`Google authorization failed: ${error}`));
-      return;
-    }
-
-    if (!code) {
-      response.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<h1>Waiting for Google authorization</h1>');
-      return;
-    }
-
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end('<h1>Authorization complete</h1><p>You can close this tab and return to the terminal.</p>');
-    resolveCode(code);
-  });
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-
-  const { port } = server.address();
-  return {
-    redirectUri: `http://127.0.0.1:${port}/oauth2callback`,
-    close,
-    async waitForCode() {
-      try {
-        return await codePromise;
-      } finally {
-        close();
-      }
-    }
-  };
 }
 
 export async function getOAuthClient(options = {}) {
@@ -160,7 +97,10 @@ export async function getOAuthClient(options = {}) {
   const authUrl = oauth2Client.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: GOOGLE_SCOPES
+    scope: GOOGLE_SCOPES,
+    state: receiver.state,
+    code_challenge: receiver.challenge,
+    code_challenge_method: 'S256'
   });
 
   console.log('\nAuthorize Google APIs in your normal browser.');
@@ -179,9 +119,9 @@ export async function getOAuthClient(options = {}) {
       rl.question('If the browser cannot return automatically, paste the authorization code here: ')
     ]);
     receiver.close();
-    const { tokens } = await oauth2Client.getToken(code.trim());
+    const { tokens } = await oauth2Client.getToken({ code: code.trim(), codeVerifier: receiver.verifier });
     oauth2Client.setCredentials(tokens);
-    await saveToken(activeConfig.google.tokenPath, tokens);
+    await writePrivateJson(activeConfig.google.tokenPath, tokens);
     return oauth2Client;
   } finally {
     rl.close();

@@ -60,7 +60,8 @@ const pausedUntil = new WeakMap();
 const GOOGLE_HOST = /(^|\.)(googleapis\.com|google\.com|googleusercontent\.com)$/;
 
 export async function googleFetch(session, url, options = {}) {
-  if (!GOOGLE_HOST.test(new URL(url).hostname)) throw new GoogleApiError('Refused to send the sign-in to a non-Google address.');
+  const { protocol, hostname } = new URL(url);
+  if (protocol !== 'https:' || !GOOGLE_HOST.test(hostname)) throw new GoogleApiError('Refused to send the sign-in to a non-Google address.');
   const { responseType = 'json', retries = 5, signal, headers = {}, method = 'GET', stallMs = 120_000, resume = true } = options;
   const wait = session.sleep || sleep;
   const received = { parts: [], size: 0 }; // survives retries, so a dropped download continues
@@ -158,6 +159,7 @@ export function stallWatch(outer, stallMs) {
       clearTimeout(timer);
       timer = setTimeout(() => { watch.stalled = true; controller.abort(); }, stallMs);
     },
+    stop: forward,
     done() {
       clearTimeout(timer);
       outer?.removeEventListener('abort', forward);
@@ -168,7 +170,7 @@ export function stallWatch(outer, stallMs) {
   return watch;
 }
 
-export async function readBlob(res, received, watch) {
+export async function readBlob(res, received, watch, onSize = () => {}) {
   if (received.size && res.status !== 206) { // The server sent the file from the start again.
     received.parts = [];
     received.size = 0;
@@ -193,8 +195,13 @@ export async function readBlob(res, received, watch) {
         watch.touch();
         chunks.push(value);
         pending += value.length;
+        onSize(received.size + pending);
+        watch.signal?.throwIfAborted();
         if (pending >= PART_SIZE) flush();
       }
+    } catch (err) {
+      reader.cancel().catch(() => {});
+      throw err;
     } finally {
       flush();
     }

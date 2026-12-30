@@ -9,8 +9,10 @@
  */
 import { readZip } from '../util/zip.js';
 import { fingerprint } from '../util/checksum.js';
-import { normalizeArchive, decodeSharePayload, ARCHIVE_VERSION } from './format.js';
+import { normalizeArchive, decodeSharePayload, plainText, ARCHIVE_VERSION } from './format.js';
 import { promisedFiles } from './exporter.js';
+import { archiveAddress } from '../util/links.js';
+import { drain } from '../util/streams.js';
 
 const noop = () => {};
 
@@ -71,10 +73,39 @@ export async function importFile(file, { onProgress = noop } = {}) {
   return importJsonText(await file.text(), (file.name || '').toLowerCase().endsWith('.json') ? 'json' : 'file');
 }
 
-export async function importFromUrl(url, options) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Could not load archive (${res.status} ${res.statusText}).`);
-  return importFile(await res.blob(), options);
+/** `base` is this page: an archive beside it may be named by a short address. */
+export async function importFromUrl(typed, options, base = globalThis.document?.baseURI) {
+  const res = await askFor(typed, base, options?.signal);
+  const file = await drain(res.body, () => options?.signal?.throwIfAborted()).catch(() => { throw new Error('The connection dropped before the whole archive arrived. Try again.'); });
+  return importFile(file, options).catch((err) => {
+    if (/html/i.test(res.headers.get('content-type') || '')) throw new Error(NOT_A_FILE);
+    throw err;
+  });
+}
+
+const NOT_A_FILE = 'That address opens a web page, not an archive. Use the address that downloads the file itself.';
+
+/** Nothing about the reader goes along: no cookies, and no word of which page asked. */
+async function askFor(typed, base, signal) {
+  const address = archiveAddress(typed, base);
+  const res = await fetch(address, { signal, credentials: 'omit', referrerPolicy: 'no-referrer' }).catch(() => {
+    throw new Error(`${new URL(address).hostname} did not let this page read the file. Many sites only allow downloading it: download it, then open it here with “Open an archive”.`);
+  });
+  if (!res.ok) throw new Error(`The archive could not be read from ${new URL(address).hostname} (error ${res.status}). Check that the file is still there and open to everyone.`);
+  return res;
+}
+
+/** Whether people who get a link to this address will be able to open it, and the address for that link. Reads only the start of the file. */
+export async function checkAddress(typed, base = globalThis.document?.baseURI) {
+  const res = await askFor(typed, base);
+  if (/html/i.test(res.headers.get('content-type') || '')) throw new Error(NOT_A_FILE);
+  const reader = res.body.getReader();
+  const { value } = await reader.read();
+  reader.cancel().catch(() => {});
+  if (!(value?.[0] === 0x50 && value[1] === 0x4b) && !/^\s*\{/.test(new TextDecoder().decode(value?.slice(0, 200)).replace(/^\ufeff/, ''))) {
+    throw new Error('That address does not lead to an archive. It should be the .zip or .json that was saved here.');
+  }
+  return archiveAddress(typed, base);
 }
 
 export async function importFromShareData(encoded) {
@@ -133,6 +164,7 @@ async function readIndex(entries, truncated) {
       if (name !== 'manifest.json' && sums.has('manifest.json') && !problems.length) problems.push({ path: 'manifest.json', reason: 'it is not in the .zip' });
       return { archive: parseArchive(await blob.text(), 'zip'), root, problems };
     } catch (err) {
+      if (err.trap) throw err;
       if (err.repack) throw new Error(`This .zip cannot be opened here: ${err.message}. Unpack it with another program and pack it again as an ordinary .zip.`);
       problems.push({ path: entry.name, reason: err.message || 'it cannot be unpacked' });
     }
@@ -154,8 +186,9 @@ async function importZipBlob(blob, onProgress) {
   const byName = new Map();
   for (const entry of entries) {
     if (!entry.name.startsWith(root)) continue;
-    const name = entry.name.slice(root.length).normalize('NFC');
-    byName.set(name, [...(byName.get(name) || []), entry]);
+    const name = plainText(entry.name.slice(root.length)).normalize('NFC');
+    if (byName.has(name)) byName.get(name).push(entry);
+    else byName.set(name, [entry]);
   }
   const clashes = new Set();
   const promised = promisedFiles(archive.graph, clashes);
@@ -194,13 +227,17 @@ async function importZipBlob(blob, onProgress) {
     if (!reason && !checked) integrity.unchecked += 1;
   }
   // Some tools garble Hebrew names when they re-pack. The content still tells which file it is.
+  const sizes = new Set(unmatched.filter(([, info]) => info.sha256).map(([, info]) => info.bytes));
+  const bySum = new Map();
+  for (const entry of entries) {
+    if (used.has(entry) || !sizes.has(entry.size)) continue;
+    const { data, sha256 } = await check(entry, {}, noop);
+    if (!data) continue;
+    if (bySum.has(sha256)) bySum.get(sha256).push({ entry, data });
+    else bySum.set(sha256, [{ entry, data }]);
+  }
   for (const [path, info] of unmatched) {
-    let match = null;
-    for (const entry of info.sha256 ? entries : []) {
-      if (used.has(entry) || entry.size !== info.bytes) continue;
-      const { data, reason } = await check(entry, info, noop);
-      if (data && !reason) { match = { entry, data }; break; }
-    }
+    const match = info.sha256 && bySum.get(info.sha256)?.shift();
     if (match) {
       used.add(match.entry);
       files.set(path, match.data);
@@ -237,16 +274,22 @@ function readLosses(losses) {
 
 /** Returns the bytes and, if they are not what they should be, why. */
 async function check(entry, info, onBytes) {
-  let data;
+  // Read once, however many paths of the index lead to it.
+  entry.read ||= (async () => {
+    const data = await entry.blob();
+    return { data, ...(await fingerprint(data, { onBytes })) };
+  })();
+  let read;
   try {
-    data = await entry.blob();
+    read = await entry.read;
   } catch (err) {
+    if (err.trap) throw err;
     return { data: null, reason: `It could not be unpacked: ${err.message || 'its content is damaged'}.` };
   }
-  const { size, crc32, sha256 } = await fingerprint(data, { onBytes });
+  const { data, size, crc32, sha256 } = read;
   if (info.sha256 ? sha256 !== info.sha256 : crc32 !== entry.crc32) {
-    return { data, reason: 'Its content changed: the checksum does not match.' };
+    return { data, sha256, reason: 'Its content changed: the checksum does not match.' };
   }
-  if (info.bytes != null && size !== info.bytes) return { data, reason: 'Its size does not match.' };
-  return { data, checked: Boolean(info.sha256) };
+  if (info.bytes != null && size !== info.bytes) return { data, sha256, reason: 'Its size does not match.' };
+  return { data, sha256, checked: Boolean(info.sha256) };
 }

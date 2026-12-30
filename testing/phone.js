@@ -172,7 +172,11 @@ async function show(scene, width, zip) {
   return `${scene}: ${[measure(win), ...said].join(' | ')}`;
 }
 
-const zip = ask.get('data') === 'long' ? await longZip() : null;
-const lines = [];
-for (const scene of scenes) for (const width of widths) lines.push(await show(scene, width, zip));
-document.getElementById('out').textContent = lines.join('\n');
+if (document.getElementById('phones')) await main();
+
+async function main() {
+  const zip = ask.get('data') === 'long' ? await longZip() : null;
+  const lines = [];
+  for (const scene of scenes) for (const width of widths) lines.push(await show(scene, width, zip));
+  document.getElementById('out').textContent = lines.join('\n');
+}

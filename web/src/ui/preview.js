@@ -1,4 +1,6 @@
-import { el, clear, icon, safeUrl } from '../util/dom.js';
+import { el, clear, icon } from '../util/dom.js';
+import { safeUrl, linkHost } from '../util/links.js';
+import { safeFilename, shownName } from '../util/paths.js';
 import { fileKind, providerLabel, bytesToSize } from '../util/format.js';
 import { triggerDownload } from '../archive/exporter.js';
 import { openLayer } from './back.js';
@@ -16,7 +18,7 @@ export function openAttachment(loaded, att) {
   if (!url) {
     const link = safeUrl(att.source_url) || safeUrl(att.download_url);
     if (link && att.status !== 'failed' && !att.local_path) {
-      window.open(link, '_blank', 'noopener');
+      window.open(link, '_blank', 'noopener,noreferrer');
     } else if (att.local_path || att.reason) {
       openModal(att, el('div', { class: 'preview-fallback' }, [
         icon('info', { size: 32 }),
@@ -34,7 +36,7 @@ export function openAttachment(loaded, att) {
 
   let body;
   if (kind === 'image') {
-    body = el('img', { alt: att.filename });
+    body = el('img', { alt: shownName(att.filename) });
     // A drawing can hold scripts. Inside a data: address it can never act as part of this site.
     if (isSvg(att)) loaded.fileBlob(att.local_path).text().then((svg) => { body.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.toWellFormed?.() ?? svg)}`; });
     else body.src = url;
@@ -43,12 +45,12 @@ export function openAttachment(loaded, att) {
   } else if (kind === 'audio') {
     body = el('audio', { src: url, controls: true, style: { width: '90%' } });
   } else if (kind === 'pdf' || kind === 'text') {
-    body = el('iframe', { src: url, title: att.filename });
+    body = el('iframe', { src: url, title: shownName(att.filename) });
   } else {
     const blob = loaded.fileBlob(att.local_path);
     body = el('div', { class: 'preview-fallback' }, [
       icon('file', { size: 36 }),
-      el('h3', { style: { margin: '10px 0 4px' } }, att.filename),
+      el('h3', { style: { margin: '10px 0 4px' } }, shownName(att.filename)),
       el('p', { class: 'muted' }, `${providerLabel(att.provider)} · ${bytesToSize(att.bytes || (blob && blob.size))}`),
       el('button', {
         class: 'btn primary', style: { marginTop: '12px' },
@@ -61,17 +63,24 @@ export function openAttachment(loaded, att) {
 
 /**
  * The type we let the browser show a file as. An attachment must never run as a
- * web page inside this app, so web pages open as plain text.
+ * web page inside this app, so web pages open as plain text, and a type that
+ * is not on the list is only bytes. Browsers still recognize pictures and
+ * sound by themselves; without any type they would also recognize a web page.
  */
 function viewType(kind, att) {
   if (kind === 'pdf') return 'application/pdf';
   if (kind === 'text') return 'text/plain;charset=utf-8';
-  return /html|xml|script/i.test(att.mime_type || '') ? 'application/octet-stream' : att.mime_type || '';
+  if (kind === 'video' || kind === 'audio') return SOUND_TYPES[(att.filename || '').split('.').pop().toLowerCase()] || (kind === 'video' ? 'video/mp4' : 'audio/mpeg');
+  return /^(image\/(png|jpe?g|gif|webp|bmp|avif|hei[cf]|x-icon))$/i.test(att.mime_type || '') ? att.mime_type : kind === 'image' ? 'image/png' : 'application/octet-stream';
 }
+
+const SOUND_TYPES = {
+  webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac'
+};
 
 const isSvg = (att) => /svg/i.test(att.mime_type || '') || /\.svg$/i.test(att.filename || '');
 
-const saveName = (att) => att.filename.replace(/^\[My Submission\]\s*/, '');
+const saveName = (att) => safeFilename(att.filename.replace(/^\[My Submission\]\s*/, ''));
 
 /** `page` is the address of a PDF: phones show one page of it or none inside another page, and all of it in a tab. */
 function openModal(att, body, loaded, page) {
@@ -101,14 +110,14 @@ function openModal(att, body, loaded, page) {
     for (const copy of (att.downloaded_files || []).slice(1)) {
       const other = copy.label !== 'shortcut' && loaded.fileBlob(copy.local_path);
       if (other) {
-        actions.push(el('button', { class: 'btn sm', onClick: () => triggerDownload(other, copy.filename) },
-          [icon('download', { size: 15 }), copy.label.toUpperCase()]));
+        actions.push(el('button', { class: 'btn sm', onClick: () => triggerDownload(other, safeFilename(copy.filename)) },
+          [icon('download', { size: 15 }), String(copy.label).toUpperCase()]));
       }
     }
   }
   if (safeUrl(att.source_url)) {
     actions.push(el('a', {
-      class: 'btn sm', href: safeUrl(att.source_url), target: '_blank', rel: 'noopener'
+      class: 'btn sm', href: safeUrl(att.source_url), target: '_blank', rel: 'noopener noreferrer', title: linkHost(att.source_url)
     }, [icon('external', { size: 15 }), 'Source']));
   }
   actions.push(el('button', { class: 'icon-btn modal-close', onClick: close, title: 'Close', 'aria-label': 'Close' }, icon('x', { size: 18 })));
@@ -116,7 +125,7 @@ function openModal(att, body, loaded, page) {
   const modal = el('div', { class: 'modal' }, [
     el('div', { class: 'modal-head' }, [
       icon(fileKind(att.mime_type, att.filename) === 'image' ? 'image' : 'file', { size: 18 }),
-      el('div', { class: 'm-title', dir: 'auto' }, att.filename),
+      el('div', { class: 'm-title', dir: 'auto' }, shownName(att.filename)),
       ...actions
     ]),
     el('div', { class: 'modal-body' }, body)

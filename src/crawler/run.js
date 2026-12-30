@@ -124,6 +124,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(error.message); // The whole error of a Google request can hold the sign-in.
   process.exitCode = 1;
 });

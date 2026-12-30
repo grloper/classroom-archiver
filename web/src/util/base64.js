@@ -3,6 +3,8 @@
  * (btoa/atob) and in Node (Buffer) so share-link encoding is testable.
  */
 
+import { drain } from './streams.js';
+
 export function encodeBase64Url(str) {
   const bytes = utf8Encode(str);
   let binary = '';
@@ -40,24 +42,12 @@ export async function compressString(str) {
   return result;
 }
 
-export async function decompressString(compressed) {
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  writer.write(compressed);
-  writer.close();
-  const chunks = [];
-  const reader = ds.readable.getReader();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-  }
-  let totalLen = 0;
-  for (const c of chunks) totalLen += c.length;
-  const result = new Uint8Array(totalLen);
-  let offset = 0;
-  for (const c of chunks) { result.set(c, offset); offset += c.length; }
-  return new TextDecoder().decode(result);
+/** `limit` is the most it may grow to: a short text can unpack to more than a browser can hold. */
+export async function decompressString(compressed, limit = Infinity) {
+  const unpacked = await drain(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw')), (bytes) => {
+    if (bytes > limit) throw Object.assign(new Error('It unpacks to more than it should.'), { trap: true });
+  });
+  return unpacked.text();
 }
 
 export function bytesToBase64Url(bytes) {

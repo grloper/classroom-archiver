@@ -6,18 +6,20 @@ import { renderLanding } from './landing.js';
 import { renderScraper } from './scraperView.js';
 import { renderViewer } from './viewer.js';
 import { listenForBack, openLayer, dropLayers } from './back.js';
-import { hasUnmarkedWork } from '../archive/format.js';
-import { importFile, importFromUrl, importFromShareData } from '../archive/importer.js';
-import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
+import { hasUnmarkedWork, hasUnknownAudience } from '../archive/format.js';
+import { importFile, importFromUrl, importFromShareData, checkAddress } from '../archive/importer.js';
+import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink, buildSrcShareLink } from '../archive/exporter.js';
 
 /** `fresh` is an archive that was just made and exists only in this tab until it is saved. */
 const state = { loaded: null, busy: false, fresh: null, unfinished: false, hash: null, wizard: null };
 let appRoot;
 let contentRoot;
+let loading = null; // Stops the reading of an archive that nobody waits for any more.
 let shown = 0; // Counts pages, so that something slow can tell whether its page is still the one on screen.
 
 export function startApp(rootEl) {
   appRoot = rootEl;
+  if (isFramed()) return mount(appRoot, framedNotice());
   initTheme();
   mount(appRoot, [renderTopbar(), (contentRoot = el('div', { class: 'content' }))]);
   listenForBack();
@@ -26,7 +28,25 @@ export function startApp(rootEl) {
   window.addEventListener('beforeunload', (e) => {
     if (wouldLose()) e.preventDefault();
   });
-  route();
+  return route();
+}
+
+/** Inside a frame of another site, that site could lay something over our buttons and have people press them unknowingly. */
+function isFramed() {
+  if (!window.top || window.top === window.self) return false;
+  try {
+    return !window.top.location.origin; // Readable only for a page of this same site.
+  } catch {
+    return true;
+  }
+}
+
+function framedNotice() {
+  return el('div', { class: 'empty' }, [
+    el('h3', {}, 'Open this in a tab of its own'),
+    el('p', { class: 'muted' }, 'For your safety, Classroom Archiver does not run inside another website.'),
+    el('a', { class: 'btn primary', href: location.href, target: '_blank', rel: 'noopener' }, 'Open Classroom Archiver')
+  ]);
 }
 
 // ---------- Top bar ----------
@@ -75,9 +95,22 @@ function navigate(hash) {
 }
 
 function parseHash() {
-  const raw = location.hash.replace(/^#/, '') || '/';
-  const [path, queryStr] = raw.split('?');
-  return { path: path || '/', params: new URLSearchParams(queryStr || '') };
+  let raw = location.hash.replace(/^#/, '') || '/';
+  // Some chats and mail programs write a link their own way: #%2Fview%3Fdata%3D…
+  if (/^%2f/i.test(raw) || /^[^?]*%3f/i.test(raw) || /^[^?]*\?(data|src)%3d/i.test(raw)) {
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {
+      // Not written like that after all.
+    }
+  }
+  const cut = raw.indexOf('?');
+  const [path, query] = cut < 0 ? [raw, ''] : [raw.slice(0, cut), raw.slice(cut + 1)];
+  const params = new URLSearchParams(query);
+  // An address that was put in by hand, with its own ? and & in it.
+  const byHand = /^src=(https?:\/\/.*)$/is.exec(query);
+  if (byHand) params.set('src', byHand[1]);
+  return { path: path || '/', params };
 }
 
 const isUnsaved = () => Boolean(state.fresh && !state.fresh.exported);
@@ -109,6 +142,7 @@ async function route() {
   }
   dropLayers();
   shown += 1;
+  loading?.abort();
   state.hash = location.hash;
   state.wizard = null;
   state.unfinished = false;
@@ -171,10 +205,12 @@ function showLanding() {
 async function loadInto(loader, message, { link = false } = {}) {
   if (!mayLeave()) return;
   const mine = (shown += 1);
+  loading?.abort();
+  const { signal } = (loading = new AbortController());
   const screen = loadingScreen(message);
   show(screen);
   try {
-    const loaded = await loader({ onProgress: (p) => { screen.querySelector('h3').textContent = p.message; } });
+    const loaded = await loader({ signal, onProgress: (p) => { screen.querySelector('h3').textContent = p.message; } });
     if (mine !== shown) { // The person went on to another page meanwhile.
       loaded.dispose();
       return;
@@ -231,7 +267,8 @@ function loadedFilesForExport(loaded) {
 
 /** Older archives do not mark whose file is whose, so those files stay out of anything shared. */
 const unsureNote = (loaded) => (hasUnmarkedWork(loaded.graph)
-  ? ' This archive was made by an older version that did not mark which files are yours, so all Drive files of assignments are left out.' : '');
+  ? ' This archive was made by an older version that did not mark which files are yours, so all Drive files of assignments are left out.' : '')
+  + (hasUnknownAudience(loaded.archive) ? ' This archive does not say which items were only for some students, so look it over before you share it.' : '');
 
 function openExportMenu() {
   const { loaded } = state; // Packing takes a while, and another archive may be opened meanwhile.
@@ -263,7 +300,7 @@ function openExportMenu() {
         mount(btn, 'Download .zip');
       }
     }),
-    exportOption('share', 'Download a copy for sharing', `A .zip with the class material${hasFiles ? ' and its files' : ''}, without your grades, your own work, your drafts and your account.${unsureNote(loaded)}`, async (btn) => {
+    exportOption('share', 'Download a copy for sharing', `A .zip with the class material${hasFiles ? ' and its files' : ''}, without your grades, your own work, your drafts, anything given only to some students, and your account.${unsureNote(loaded)}`, async (btn) => {
       btn.disabled = true;
       try {
         let lost = 0;
@@ -299,28 +336,59 @@ async function openShare() {
     ])
   ]);
   const { loaded } = state;
-  const inline = await buildInlineShareLink(loaded.archive);
+  const inline = await buildInlineShareLink(loaded.archive).catch((err) => {
+    console.error(err);
+    return { ok: false, reason: 'The link could not be made here. Use Export → Download a copy for sharing.' };
+  });
   const children = [];
 
   if (inline.ok) {
-    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades and your own work are left out. Files are not included in a link.' + unsureNote(loaded)));
+    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades, your own work and anything the teacher gave only to some students are left out. Files are not included in a link.' + unsureNote(loaded)));
     children.push(linkRow(inline.url));
+    if (inline.url.length > LONG_LINK) {
+      children.push(el('p', { class: 'small muted', style: { marginTop: '8px' } }, `This link is long (${inline.url.length.toLocaleString('en')} characters), and some chats cut long links. If it does not open for the other person, send it by email or send the copy for sharing.`));
+    }
   } else {
     children.push(el('div', { class: 'notice' }, [icon('info', { size: 18 }), inline.reason]));
   }
   children.push(el('div', { class: 'divider-or', style: { margin: '18px 0' } }, 'to share files too'));
   children.push(el('p', { class: 'small muted' }, [
-    'Use ', el('strong', {}, 'Export → Download a copy for sharing'), ', upload that file anywhere public (GitHub, Drive, Dropbox…), then share a link like the one below. Do not upload the full .zip: it also holds your grades, your own work and your account.'
+    'Use ', el('strong', {}, 'Export → Download a copy for sharing'), ' and send that .zip as it is: whoever gets it opens it here. Do not send the full .zip: it also holds your grades, your own work and your account.'
   ]));
-  children.push(el('div', { class: 'mono', style: { padding: '10px 12px', background: 'var(--bg-sunken)', borderRadius: '8px', wordBreak: 'break-all' } },
-    `${location.origin}${location.pathname}#/view?src=<link-to-your-zip>`));
+  children.push(el('p', { class: 'small muted', style: { marginTop: '10px' } },
+    'For a link that opens the files too, put that copy in a public GitHub repository or in Dropbox, and paste its address here. Google Drive and OneDrive do not let other pages read files, so their links do not work.'));
+  children.push(hostedLink());
   mount(body, children);
+}
+
+/** Discord cuts at 2,000 characters and Telegram at 4,096. */
+const LONG_LINK = 2000;
+
+/** Turns the address of an uploaded copy into a link, after trying that it opens. */
+function hostedLink() {
+  const result = el('div');
+  const input = el('input', {
+    type: 'url', class: 'link-field', placeholder: 'https://github.com/…/my-class-to-share.zip', 'aria-label': 'Address of the uploaded copy',
+    onKeydown: (e) => { if (e.key === 'Enter') make(); }
+  });
+  const button = el('button', { class: 'btn', onClick: () => make() }, 'Make link');
+  async function make() {
+    if (!input.value.trim() || button.disabled) return;
+    button.disabled = true;
+    mount(result, el('p', { class: 'small muted' }, 'Trying that address…'));
+    try {
+      mount(result, linkRow(buildSrcShareLink(await checkAddress(input.value))));
+    } catch (err) {
+      mount(result, el('div', { class: 'notice', style: { marginTop: '10px' } }, [icon('info', { size: 18 }), err.message]));
+    }
+    button.disabled = false;
+  }
+  return el('div', {}, [el('div', { style: { display: 'flex', gap: '8px', marginTop: '10px' } }, [input, button]), result]);
 }
 
 function linkRow(url) {
   const input = el('input', {
-    type: 'text', value: url, readonly: true,
-    style: { flex: '1', minWidth: '0', height: '40px', padding: '0 12px', fontSize: '13px', border: '1px solid var(--border)', borderRadius: '8px', background: 'var(--bg-sunken)', color: 'var(--text)' },
+    type: 'text', class: 'link-field', value: url, readonly: true, 'aria-label': 'Share link',
     onClick: (e) => e.target.select()
   });
   const copyBtn = el('button', { class: 'btn primary', onClick: async () => {

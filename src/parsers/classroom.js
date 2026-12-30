@@ -70,16 +70,53 @@ function normalizeDriveAttachment(materialId, driveFile) {
   };
 }
 
-const GOOGLE_FILE_HOST = /^(drive|docs|sheets|slides|script|jamboard|vids)\.google\.com$/;
+const GOOGLE_FILE_HOST = /^(drive|drive\.usercontent|docs|sheets|slides|spreadsheets|script|jamboard|vids)\.google\.com$/;
+
+/** Links copied out of Docs or Gmail go through google.com/url, which names the real address in `q`. */
+function realAddress(url) {
+  const parse = (text) => (typeof text === 'string' && URL.canParse(text) ? new URL(text) : null);
+  const u = parse(url);
+  if (!u || !/^www\.google\.com$/.test(u.hostname) || u.pathname !== '/url') return u;
+  return parse(u.searchParams.get('q') || u.searchParams.get('url')) || u;
+}
 
 /** Drive id inside a Google Drive/Docs link. Links to other sites never count, whatever they look like. */
 export function extractDriveFileId(url) {
-  if (!url || typeof url !== 'string' || !URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  if (!GOOGLE_FILE_HOST.test(parsed.hostname)) return null;
+  const parsed = realAddress(url);
+  if (!parsed || !GOOGLE_FILE_HOST.test(parsed.hostname)) return null;
   const inPath = parsed.pathname.match(/\/(?:d|folders)\/([\w-]{15,})(?:\/|$)/);
   const inQuery = /^[\w-]{15,}$/.test(parsed.searchParams.get('id') || '') ? parsed.searchParams.get('id') : null;
   return inPath?.[1] || inQuery;
+}
+
+/**
+ * Files at Google that a teacher only wrote into the text. They are saved like attached ones: once
+ * an account is closed, the address alone is worth nothing. `have` are ids that are attached anyway.
+ */
+export function driveLinksInText(text, have = []) {
+  const seen = new Set(have);
+  const found = [];
+  // An address ends at the first character that these addresses never hold, or where the next one starts.
+  for (const word of String(text || '').replace(/&amp;/gi, '&').split(/[^\w\-./?=&%#:~+@]+|(?=https?:\/\/)/i)) {
+    const at = word.search(/https?:\/\/|(?:drive|docs|sheets|slides|script|jamboard|vids)\.google\.com\//i);
+    // Apps cannot read Forms. Their address stays in the text.
+    if (at < 0 || !/google/i.test(word) || /\/forms\//i.test(word)) continue;
+    let end = word.length;
+    while (/[^\w/=&-]/.test(word[end - 1])) end -= 1; // The full stop after it.
+    const url = /^http/i.test(word.slice(at)) ? word.slice(at, end) : `https://${word.slice(at, end)}`;
+    const fileId = extractDriveFileId(url);
+    if (!fileId || seen.has(fileId)) continue;
+    seen.add(fileId);
+    found.push({ fileId, url });
+  }
+  return found;
+}
+
+/** What is attached to an item, then what its title and text only link to. */
+function attachmentsOf(raw, materialId) {
+  const attached = extractAttachments(raw.materials, materialId);
+  const linked = driveLinksInText(`${raw.title || ''}\n${raw.description || raw.text || ''}`, attached.map((a) => a.file_id));
+  return [...attached, ...linked.map(({ fileId, url }) => normalizeDriveAttachment(materialId, { id: fileId, title: 'Drive file linked in the text', alternateLink: url }))];
 }
 
 function normalizeLinkAttachment(materialId, link) {
@@ -188,7 +225,7 @@ export function extractAttachments(materials = [], materialId) {
 
 export function normalizeCourseWork(courseId, courseWork, submissions = []) {
   const id = `${courseId}:courseWork:${courseWork.id}`;
-  const attachments = extractAttachments(courseWork.materials, id);
+  const attachments = attachmentsOf(courseWork, id);
 
   for (const sub of submissions || []) {
     const subAttachments = sub.assignmentSubmission?.attachments || [];
@@ -230,7 +267,7 @@ export function normalizeCourseWorkMaterial(courseId, material) {
     local_path: null,
     source_url: material.alternateLink || null,
     raw: material,
-    attachments: extractAttachments(material.materials, id)
+    attachments: attachmentsOf(material, id)
   };
 }
 
@@ -247,6 +284,6 @@ export function normalizeAnnouncement(courseId, announcement) {
     local_path: null,
     source_url: announcement.alternateLink || null,
     raw: announcement,
-    attachments: extractAttachments(announcement.materials, id)
+    attachments: attachmentsOf(announcement, id)
   };
 }

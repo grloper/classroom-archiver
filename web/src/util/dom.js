@@ -9,7 +9,6 @@ export function el(tag, props = {}, children = []) {
   for (const [key, value] of Object.entries(props || {})) {
     if (value == null || value === false) continue;
     if (key === 'class' || key === 'className') node.className = value;
-    else if (key === 'html') node.innerHTML = value;
     else if (key === 'text') node.textContent = value;
     else if (key === 'dataset') Object.assign(node.dataset, value);
     else if (key.startsWith('on') && typeof value === 'function') {
@@ -33,11 +32,6 @@ function appendChildren(node, children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
-}
-
-/** Archives can come from anyone, so only web addresses may become links. */
-export function safeUrl(url) {
-  return /^https?:\/\//i.test(String(url ?? '').trim()) ? String(url).trim() : null;
 }
 
 export function clear(node) {
@@ -102,7 +96,7 @@ export function icon(name, { size = 18, class: cls = '' } = {}) {
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
   if (cls) svg.setAttribute('class', cls);
-  svg.innerHTML = ICONS[name] || ICONS.file;
+  svg.innerHTML = Object.hasOwn(ICONS, name) ? ICONS[name] : ICONS.file;
   return svg;
 }
 

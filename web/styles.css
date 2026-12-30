@@ -493,6 +493,8 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
    than the screen, and pinch zoom stays on. As in Google Classroom's own app:
    the list of classes, then one class. src/ui/phone.js holds the same question. */
 .back-btn, .topic-select, .phone-only, .show-more { display: none; }
+.link-field { flex: 1; min-width: 0; height: 40px; padding: 0 12px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-sunken); color: var(--text); }
+.no-script { max-width: 640px; margin: 80px auto; padding: 0 20px; font-family: sans-serif; text-align: center; }
 
 @media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   /* A page shorter than the screen must not move when the address bar hides. */

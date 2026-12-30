@@ -10,6 +10,9 @@ import { createLogger } from '../utils/logger.js';
 import { exportArchive, exportDownloadPlan } from '../storage/exporter.js';
 import { getSourcePath, quoteForCmd } from '../utils/runtimePaths.js';
 import { getPreflightStatus } from '../system/preflight.js';
+import { openFile } from '../utils/openFile.js';
+import { writePrivateJson } from '../utils/privateFile.js';
+import { refuse, readJson, inside, SAFE_HEADERS } from './guard.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,11 +24,8 @@ async function openBrowser(url) {
 
 function sendJson(response, statusCode, payload) {
   const body = JSON.stringify(payload, null, 2);
-  response.writeHead(statusCode, {
-    'content-type': 'application/json; charset=utf-8',
-    'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, PUT, OPTIONS'
-  });
+  if (statusCode === 413) response.setHeader('connection', 'close'); // The rest of the request is not read.
+  response.writeHead(statusCode, { ...SAFE_HEADERS, 'content-type': 'application/json; charset=utf-8' });
   response.end(body);
 }
 
@@ -49,20 +49,6 @@ function runEngineDetached(args) {
   }
 }
 
-let activeDownloadProcess = null;
-
-async function jsonBody(request) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    request.on('data', chunk => body += chunk);
-    request.on('end', () => {
-      try { resolve(JSON.parse(body)); } 
-      catch (e) { resolve(null); }
-    });
-    request.on('error', reject);
-  });
-}
-
 function validateOAuthClientJson(raw) {
   const source = raw?.installed || raw?.web || raw || {};
 
@@ -79,31 +65,22 @@ async function main() {
   await ensureProjectFolders(config);
   const logger = await createLogger(config);
   const server = http.createServer(async (request, response) => {
-    const url = new URL(request.url, `http://${request.headers.host}`);
     const method = request.method;
-
-    if (method === 'OPTIONS') {
-      response.writeHead(204, {
-        'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
-        'access-control-allow-headers': 'content-type'
-      });
-      response.end();
+    const refused = refuse(request, { host: config.apiHost, port: config.apiPort });
+    if (refused || !URL.canParse(request.url, 'http://localhost')) {
+      sendJson(response, refused ? 403 : 400, { error: refused || 'bad_request' });
       return;
     }
+    const url = new URL(request.url, 'http://localhost');
 
     let db = null;
 
     try {
       if (method === 'GET') {
         let reqPath = url.pathname === '/' ? '/index.html' : url.pathname;
-        const filePath = path.join(__dirname, 'ui', reqPath);
-        
-        // Prevent directory traversal
-        const normalizedBase = path.normalize(path.join(__dirname, 'ui'));
-        const normalizedPath = path.normalize(filePath);
-        
-        if (normalizedPath.startsWith(normalizedBase) && fs.existsSync(normalizedPath) && fs.statSync(normalizedPath).isFile()) {
+        const normalizedPath = inside(path.join(__dirname, 'ui'), `.${reqPath}`);
+
+        if (normalizedPath && fs.existsSync(normalizedPath) && fs.statSync(normalizedPath).isFile()) {
           const ext = path.extname(normalizedPath).toLowerCase();
           const mimeTypes = {
             '.html': 'text/html',
@@ -123,7 +100,7 @@ async function main() {
             '.wasm': 'application/wasm'
           };
           const contentType = mimeTypes[ext] || 'application/octet-stream';
-          response.writeHead(200, { 'content-type': contentType + '; charset=utf-8' });
+          response.writeHead(200, { ...SAFE_HEADERS, 'content-type': contentType + '; charset=utf-8' });
           fs.createReadStream(normalizedPath).pipe(response);
           return;
         }
@@ -135,10 +112,9 @@ async function main() {
       }
 
       if (url.pathname === '/setup/credentials' && method === 'POST') {
-        const body = await jsonBody(request);
+        const body = await readJson(request);
         validateOAuthClientJson(body);
-        await fs.promises.mkdir(path.dirname(config.google.applicationCredentials), { recursive: true });
-        await fs.promises.writeFile(config.google.applicationCredentials, JSON.stringify(body, null, 2));
+        await writePrivateJson(config.google.applicationCredentials, body);
         sendJson(response, 200, await getPreflightStatus(config));
         return;
       }
@@ -178,7 +154,7 @@ async function main() {
       }
 
       if (url.pathname === '/selection' && method === 'PUT') {
-        const selection = await jsonBody(request);
+        const selection = await readJson(request);
         if (selection) {
           db.saveDownloadSelection(selection);
           sendJson(response, 200, { ok: true });
@@ -201,14 +177,13 @@ async function main() {
       }
 
       if (url.pathname === '/open' && method === 'POST') {
-        const body = await jsonBody(request);
+        const body = await readJson(request);
         if (body && body.id) {
           const row = db.db.prepare('SELECT local_path FROM attachments WHERE id = ?').get(body.id);
           if (row && row.local_path) {
-            const absolutePath = path.resolve(config.paths.outputRoot, row.local_path);
-            if (fs.existsSync(absolutePath)) {
-              const { default: openSys } = await import('open');
-              await openSys(absolutePath);
+            const absolutePath = inside(config.paths.outputRoot, row.local_path);
+            if (absolutePath && fs.existsSync(absolutePath)) {
+              await openFile(absolutePath);
               sendJson(response, 200, { ok: true });
             } else {
               sendJson(response, 404, { error: 'File not found locally' });
@@ -262,7 +237,7 @@ async function main() {
         routes: ['/health', '/plan', '/selection', '/downloads/selected', '/export']
       });
     } catch (error) {
-      sendJson(response, 500, { error: error.message });
+      sendJson(response, error.statusCode || 500, { error: error.message });
     } finally {
       if (db) db.close();
     }
@@ -280,6 +255,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  console.error(error.message);
   process.exitCode = 1;
 });

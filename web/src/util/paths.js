@@ -18,6 +18,9 @@ const WINDOWS_RESERVED = new Set([
 const FORBIDDEN = /[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const LONE_SURROGATE = /\p{Surrogate}/gu; // With the u flag, whole pairs do not match.
 
+/** A name as it really is: marks that turn the direction of writing can make “…fdp.exe” read as “…exe.pdf”. */
+export const shownName = (name) => String(name).replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
+
 /** Cut to `max` UTF-16 units without splitting an emoji or leaving a dangling joiner. */
 function cut(text, max) {
   if (text.length <= max) return text;
@@ -29,15 +32,19 @@ function cut(text, max) {
   return out.replace(/[\u200d\ufe0f\s.]+$/u, '');
 }
 
+/** No real name is this long, and cleaning one that is would take ages. Its end is kept, for the extension. */
+const middleCut = (text) => (text.length > 4000 ? `${text.slice(0, 3800)}${text.slice(-200)}` : text);
+
 export function safeSegment(input, fallback = 'untitled', max = 120) {
-  const cleaned = String(input ?? '')
+  const cleaned = middleCut(String(input ?? ''))
     .replace(LONE_SURROGATE, ' ')
     .normalize('NFC')
     .replace(FORBIDDEN, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[. ]+$/g, '');
-  const short = cut(cleaned, max) || fallback;
+    .trim();
+  let end = cleaned.length;
+  while (end && '. '.includes(cleaned[end - 1])) end -= 1; // Windows drops these.
+  const short = cut(cleaned.slice(0, end), max) || fallback;
   // Windows reserves "CON" and also "CON.pdf".
   const [stem, ...rest] = short.split('.');
   return WINDOWS_RESERVED.has(stem.trim().toLowerCase()) ? [`${stem.trim()}_`, ...rest].join('.') : short;

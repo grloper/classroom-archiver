@@ -113,7 +113,8 @@ Both paths are read-only against Google and produce the **same portable archive*
 - **Local only.** Course data, tokens, and files are processed entirely in your browser (web app) or on your machine (CLI). There is no backend.
 - **Read-only.** The app requests read-only Classroom & Drive scopes — it can never post, edit, or delete anything in your account.
 - **Shares are safe.** An inline share link contains public metadata and original links only — never a file that lives solely on your disk.
-- **Ephemeral tokens.** The browser access token is short-lived, held in memory, and revoked on sign-out.
+- **Ephemeral tokens.** The browser access token lasts an hour at most and is held in memory only: it is never saved, exported or put into a link, and it is gone when the page closes.
+- **Archives from others are treated as strangers.** The page runs only its own scripts, a file from an archive never opens as a web page, and links show the site they really lead to. See [`SECURITY.md`](SECURITY.md).
 
 ## 🏗️ How it works
 

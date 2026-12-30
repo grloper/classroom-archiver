@@ -3,6 +3,7 @@ import fs from 'fs-extra';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { config } from '../config.js';
+import { writePrivateJson } from '../utils/privateFile.js';
 
 export async function launchClassroomContext(options = {}) {
   const activeConfig = options.config || config;
@@ -31,7 +32,7 @@ export async function launchClassroomContext(options = {}) {
 
 export async function saveStorageState(context, activeConfig = config) {
   await fs.ensureDir(activeConfig.paths.sessionsDir);
-  await context.storageState({ path: activeConfig.session.storageStateFile });
+  await writePrivateJson(activeConfig.session.storageStateFile, await context.storageState());
 }
 
 async function waitForUser(message) {

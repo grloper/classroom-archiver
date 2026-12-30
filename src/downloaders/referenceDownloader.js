@@ -1,11 +1,11 @@
 import path from 'node:path';
 import fs from 'fs-extra';
-import { safeFilename, nextAvailablePath, outputRelativePath } from '../utils/paths.js';
+import { safeFilename, reservePath, outputRelativePath } from '../utils/paths.js';
 import { config } from '../config.js';
 
 export async function saveAttachmentReference({ attachment, destinationDir, activeConfig = config }) {
   const baseName = safeFilename(attachment.filename || attachment.provider || 'reference');
-  const targetPath = await nextAvailablePath(path.join(destinationDir, `${baseName}.reference.json`));
+  const targetPath = await reservePath(path.join(destinationDir, `${baseName}.reference.json`));
   const payload = {
     id: attachment.id,
     provider: attachment.provider,
@@ -17,7 +17,6 @@ export async function saveAttachmentReference({ attachment, destinationDir, acti
     raw: attachment.raw_json ? JSON.parse(attachment.raw_json) : undefined
   };
 
-  await fs.ensureDir(destinationDir);
   await fs.writeJson(targetPath, payload, { spaces: 2 });
 
   return {

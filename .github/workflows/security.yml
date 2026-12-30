@@ -1,0 +1,91 @@
+name: Security
+
+# Open-source checks for known holes: the packages, the code, secrets in the whole history, and a
+# copy of the site and of the local server that runs only here, with made-up data.
+# Run any of them on your own computer with the same commands.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: packages (npm audit, OSV, retire.js)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # A new advisory about a package must not block a change that has nothing to do with it, so these report.
+      - name: npm audit
+        continue-on-error: true
+        run: npm audit --audit-level=low
+      - name: OSV-Scanner
+        continue-on-error: true
+        run: docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612 scan source --lockfile /src/package-lock.json
+      - name: retire.js
+        run: |
+          npx --yes retire@6.1.3 --version
+          npx --yes retire@6.1.3 --path web --verbose
+          npx --yes retire@6.1.3 --path src/api/ui --verbose
+
+  code:
+    name: code (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 semgrep scan --metrics=off --error
+          --config p/javascript --config p/nodejs --config p/security-audit --config p/owasp-top-ten --config p/secrets --config p/github-actions
+          --exclude docs .
+
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks, every commit
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --verbose
+
+  site:
+    name: site and local server (OWASP ZAP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - name: Start both on this machine
+        run: |
+          node scripts/serve-web.js > web.log 2>&1 &
+          node src/api/server.js > server.log 2>&1 &
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:8080/ > /dev/null && curl -sf http://127.0.0.1:4317/health && break; sleep 1; done
+      - name: ZAP attacks the web app
+        run: docker run --rm --network host ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c zap-full-scan.py -t http://127.0.0.1:8080/ -m 2 -T 8 -I
+      - name: ZAP attacks the local server
+        run: docker run --rm --network host ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c zap-full-scan.py -t http://127.0.0.1:4317/ -m 2 -T 8 -I
+      - name: Both are still running
+        run: curl -sf http://127.0.0.1:8080/ > /dev/null && curl -sf http://127.0.0.1:4317/health

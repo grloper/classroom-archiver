@@ -1,4 +1,5 @@
-import { el, icon, safeUrl } from '../util/dom.js';
+import { el, icon } from '../util/dom.js';
+import { safeUrl, openLabel } from '../util/links.js';
 import { summarize } from '../archive/report.js';
 
 const GROUPS = [
@@ -18,7 +19,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
  */
 export function renderReport(archive, { integrity = null, open = false } = {}) {
   const { report, graph } = archive;
-  const { totals, problems, fromFolders } = summarize(graph);
+  const { totals, problems, fromFolders, fromText } = summarize(graph);
   const orphans = (graph.courses || []).flatMap((c) => c.topics || []).flatMap((t) => t.materials || []).filter((m) => m.synthetic).length;
   const badLists = (report?.lists || []).filter((l) => l.state === 'failed' || l.state === 'partial');
   const broken = integrity ? integrity.missing.length + integrity.damaged.length : 0;
@@ -42,6 +43,7 @@ export function renderReport(archive, { integrity = null, open = false } = {}) {
     : '';
   const extra = [
     fromFolders ? plural(fromFolders, 'file') + ' found inside Drive folders' : '',
+    fromText ? plural(fromText, 'Drive file') + ' linked in the text' : '',
     orphans ? 'your work on ' + plural(orphans, 'assignment that is gone', 'assignments that are gone') : ''
   ].filter(Boolean).join(' and ');
   const states = [
@@ -106,7 +108,7 @@ function group(title, tone, rows, open = false) {
       row.where ? el('div', { class: 'small muted', dir: 'auto' }, row.where) : null,
       row.reason ? el('div', { class: 'small' }, row.reason) : null,
       row.help ? el('div', { class: 'small muted' }, row.help) : null,
-      safeUrl(row.url) ? el('a', { class: 'small', href: safeUrl(row.url), target: '_blank', rel: 'noopener noreferrer' }, 'Open it at Google') : null
+      safeUrl(row.url) ? el('a', { class: 'small', href: safeUrl(row.url), target: '_blank', rel: 'noopener noreferrer' }, openLabel(row.url, 'google.com', 'Open it at Google')) : null
     ])))
   ]);
 }

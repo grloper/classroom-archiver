@@ -14,7 +14,7 @@ import { install, world, answer, rubric, ME } from '../testing/fake-classroom.js
 import { scrapeClassroom, cacheFromArchive } from '../web/src/scraper/scrapeEngine.js';
 import { getFileMetadata, joinTries, withExtension } from '../web/src/scraper/driveApi.js';
 import { googleFetch } from '../web/src/scraper/googleFetch.js';
-import { extractDriveFileId as webDriveId, extractAttachments as webAttachments, normalizeCourseWork } from '../web/src/scraper/normalize.js';
+import { extractDriveFileId as webDriveId, driveLinksInText as webLinksInText, extractAttachments as webAttachments, normalizeCourseWork } from '../web/src/scraper/normalize.js';
 import * as engineParser from '../src/parsers/classroom.js';
 import { GoogleSession, parseClassroomUrl } from '../web/src/scraper/googleAuth.js';
 import { explain } from '../web/src/scraper/reasons.js';
@@ -92,6 +92,44 @@ test('every item Google returned is in the archive, counted independently', () =
   assert.deepEqual(first.archive.report.in_archive, expected);
   assert.deepEqual(first.archive.report.from_google, expected);
   assert.equal(first.archive.report.counts_match, true);
+});
+
+test('files at Google are saved also when a class only links to them', async () => {
+  const list = inItem(first.archive, 'קבצים מאחורי קישורים');
+  assert.deepEqual(list.map((a) => [a.filename, a.status, Boolean(a.from_text)]), [
+    ['הורדה.pdf', 'complete', false], ['מתוך מסמך.pdf', 'complete', false],
+    ['מסמך שכתוב בהודעה.pdf', 'complete', true], ['קובץ שכתוב בהודעה.pdf', 'complete', true],
+    ['Drive file linked in the text', 'failed', true]
+  ]);
+  for (const a of list.slice(0, 4)) {
+    const bytes = await bytesOf(first.files.get(a.local_path).blob);
+    assert.ok(bytes.length > 20 && sha(bytes) === a.sha256, a.filename);
+  }
+  assert.match(list[4].reason, /not shared with this account/);
+  assert.equal(first.archive.report.files_from_text, 3);
+  const shared = makeShareable(first.archive, { keepFiles: true }).graph.courses.flatMap((c) => c.topics.flatMap((t) => t.materials)).find((m) => m.title === 'קבצים מאחורי קישורים');
+  assert.deepEqual(shared.attachments.map((a) => a.filename), ['הורדה.pdf', 'מתוך מסמך.pdf'], 'the class was not given the others');
+});
+
+test('addresses in a text are read as a person would read them', () => {
+  const id = 'a1b2c3d4e5f6g7h8i9j0';
+  for (const find of [webLinksInText, engineParser.driveLinksInText]) {
+    const ids = (text, have) => find(text, have).map((l) => l.fileId);
+    for (const text of [`https://docs.google.com/document/d/${id}/edit.`, `ראו (drive.google.com/open?id=${id})`, `ב־https://drive.google.com/file/d/${id}/view?usp=sharing, ותודה`,
+      `<https://docs.google.com/spreadsheets/d/${id}/edit#gid=0>`, `https://drive.google.com/drive/folders/${id}!`, `HTTPS://DOCS.google.com/presentation/d/${id}`]) assert.deepEqual(ids(text), [id], text);
+    assert.deepEqual(ids(`https://docs.google.com/document/d/${id}/edit https://docs.google.com/document/d/${id}/view`), [id], 'one file, one copy');
+    assert.deepEqual(ids(`https://docs.google.com/document/d/${id}/edit`, [id]), [], 'attached anyway');
+    for (const text of ['', null, 'docs.google.com', `https://files.example/docs.google.com/document/d/${id}`, `https://docs.google.com.example/d/${id}`]) assert.deepEqual(ids(text), [], String(text));
+    // Written close together, or with something right behind them.
+    const other = 'z9y8x7w6v5u4t3s2r1q0';
+    for (const between of [';', ')(', '*', '—', ',', '']) assert.deepEqual(ids(`https://drive.google.com/file/d/${id}/view${between}https://docs.google.com/document/d/${other}/edit`), [id, other], between);
+    for (const text of [`[https://example.com](https://drive.google.com/file/d/${id}/view)`, `https://short.example/x,https://drive.google.com/file/d/${id}/view`, `https://drive.google.com/file/d/${id}'s`, `https://drive.google.com/file/d/${id}(עמוד3)`,
+      `https://drive.google.com/file/d/${id},file2`, `https://drive.google.com/open?id=${id},thanks`, `https://drive.google.com/open?usp=x&amp;id=${id}`, `https://drive.google.com/file/d/${id}\u200f/view`]) assert.deepEqual(ids(text), [id], text);
+    assert.deepEqual(ids(`https://docs.google.com/forms/d/${id}/viewform`), [], 'a form is not a file');
+    const start = Date.now();
+    ids(')'.repeat(300_000)); ids('https://'.repeat(50_000)); ids(`https://x${'.'.repeat(300_000)}`);
+    assert.ok(Date.now() - start < 1500);
+  }
 });
 
 test('every word survives: titles, descriptions, answers, grades and Google’s raw text', () => {

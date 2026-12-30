@@ -9,7 +9,7 @@
 export const config = {
   /** Shown in the header and exported archives. */
   appName: 'Classroom Archiver',
-  version: '2.1.1',
+  version: '2.1.2',
 
   google: {
     /**

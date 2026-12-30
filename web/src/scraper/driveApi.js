@@ -140,7 +140,10 @@ export async function fetchDriveItem(session, { fileId, resourceKey, known }, { 
     link: meta.webViewLink || null
   };
 
-  if (known?.state === 'saved' && known.modified_at && known.modified_at === about.modified_at) return { ...known, ...about };
+  // The earlier archive may have passed through other hands. Google's own checksum tells whether
+  // its copy is the real one. Google gives none for its own documents; there only the date can be compared.
+  const changed = meta.sha256Checksum && !(known?.files.length === 1 && known.files[0].sha256 === meta.sha256Checksum);
+  if (known?.state === 'saved' && known.modified_at && known.modified_at === about.modified_at && !changed) return { ...known, ...about };
   try {
     if (meta.mimeType === `${GOOGLE}folder`) return { ...(await listFolder(session, meta, resourceKey, signal)), ...about };
     if (NOTHING_TO_DOWNLOAD[meta.mimeType]) return settled('link_only', NOTHING_TO_DOWNLOAD[meta.mimeType], about);

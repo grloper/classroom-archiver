@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.1.2 - Safer Archives, Sturdier Sharing
+
+### Sharing
+
+- A share link that a chat cut, broke or wrote its own way now opens if it can,
+  and otherwise says that it is not whole.
+- The Share window makes a link to an uploaded copy, after trying that it opens.
+  GitHub and Dropbox addresses work as they are copied from the browser.
+- What is shared is now a fixed list of fields, so nothing new can slip in.
+
+### Safety
+
+- The page runs only its own scripts and Google's sign-in, and not inside
+  another website.
+- Links name the site that they lead to. “Open in Classroom” is only for Classroom.
+- Archives that would unpack out of all proportion to their size are refused.
+- Continuing from an earlier `.zip` uses a file only if Google's checksum is the same.
+  Google gives none for its own documents, so continue only from a `.zip` you made.
+- What a teacher gave only to some students is left out of what is shared.
+- A linked site that never stops sending no longer keeps the archive from ending.
+- Drive files are also found behind download addresses and behind links copied out of
+  Docs or Gmail; these were kept as plain links before.
+- Drive files that a teacher only wrote into the title or text of a post are saved too,
+  with the note “Linked in the text”. They stay out of copies made for sharing, because
+  the class may not be allowed to open them.
+- The local server answers its own page only, opens documents but not programs,
+  and the sign-in of the local engine accepts only the answer to its own question.
+  Update if you use the local engine.
+- The local engine no longer lets two attachments of one name overwrite each other,
+  can save long names in every language, and keeps its sign-in and grades readable
+  for their owner only.
+- Three packages that the local engine no longer used are gone, and the others have every known fix.
+- Every pull request is checked with npm audit, OSV-Scanner, retire.js, Semgrep,
+  gitleaks and OWASP ZAP.
+
 ## v2.1.1 - Comfortable on a Phone
 
 - The page was wider than a phone's screen, because the buttons of an open

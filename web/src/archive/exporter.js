@@ -7,7 +7,7 @@
 import { safeSegment } from '../util/paths.js';
 import { writeZip, readZip } from '../util/zip.js';
 import { fingerprint } from '../util/checksum.js';
-import { encodeSharePayload, makeShareable } from './format.js';
+import { encodeSharePayload, decodeSharePayload, makeShareable } from './format.js';
 import { eachAttachment, reportText } from './report.js';
 import { config } from '../../config.js';
 
@@ -162,6 +162,9 @@ export async function buildInlineShareLink(archive, baseUrl = location.origin + 
         `Download the copy for sharing (Export), host it on Drive, Dropbox, or GitHub, then share a “?src=” link to the file.`
     };
   }
+  // Better to say it here than to the person who gets the link.
+  const opens = await decodeSharePayload(encoded).then(() => true, () => false);
+  if (!opens) return { ok: false, reason: 'This archive holds too much for a link. Use Export → Download a copy for sharing.' };
   return { ok: true, url: `${stripHash(baseUrl)}#/view?data=${encoded}` };
 }
 

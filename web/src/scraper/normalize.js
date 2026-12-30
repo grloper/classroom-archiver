@@ -55,7 +55,7 @@ export function normalizeTopic(courseId, topic, position = 0) {
   };
 }
 
-const GOOGLE_FILE_HOST = /^(drive|docs|sheets|slides|script|jamboard|vids)\.google\.com$/;
+const GOOGLE_FILE_HOST = /^(drive|drive\.usercontent|docs|sheets|slides|spreadsheets|script|jamboard|vids)\.google\.com$/;
 
 function parseUrl(url) {
   try {
@@ -65,16 +65,23 @@ function parseUrl(url) {
   }
 }
 
+/** Links copied out of Docs or Gmail go through google.com/url, which names the real address in `q`. */
+function realAddress(url) {
+  const u = typeof url === 'string' ? parseUrl(url) : null;
+  if (!u || !/^www\.google\.com$/.test(u.hostname) || u.pathname !== '/url') return u;
+  return parseUrl(u.searchParams.get('q') || u.searchParams.get('url')) || u;
+}
+
 /** Drive id inside a Google Drive/Docs link. Links to other sites never count, whatever they look like. */
 export function extractDriveFileId(url) {
-  const u = typeof url === 'string' ? parseUrl(url) : null;
+  const u = realAddress(url);
   if (!u || !GOOGLE_FILE_HOST.test(u.hostname)) return null;
   const inPath = u.pathname.match(/\/(?:d|folders)\/([\w-]{15,})(?:\/|$)/);
   return inPath?.[1] || (/^[\w-]{15,}$/.test(u.searchParams.get('id') || '') ? u.searchParams.get('id') : null);
 }
 
 export function extractResourceKey(url) {
-  return (typeof url === 'string' && parseUrl(url)?.searchParams.get('resourcekey')) || null;
+  return realAddress(url)?.searchParams.get('resourcekey') || null;
 }
 
 function attachment(materialId, provider, key, fields) {
@@ -106,6 +113,38 @@ function normalizeDriveAttachment(materialId, raw) {
     resourceKey: file.resourceKey || extractResourceKey(url),
     raw
   });
+}
+
+/**
+ * Files at Google that a teacher only wrote into the text. They are saved like attached ones: once
+ * an account is closed, the address alone is worth nothing. `have` are ids that are attached anyway.
+ */
+export function driveLinksInText(text, have = []) {
+  const seen = new Set(have);
+  const found = [];
+  // An address ends at the first character that these addresses never hold, or where the next one starts.
+  for (const word of String(text || '').replace(/&amp;/gi, '&').split(/[^\w\-./?=&%#:~+@]+|(?=https?:\/\/)/i)) {
+    const at = word.search(/https?:\/\/|(?:drive|docs|sheets|slides|script|jamboard|vids)\.google\.com\//i);
+    // Apps cannot read Forms. Their address stays in the text.
+    if (at < 0 || !/google/i.test(word) || /\/forms\//i.test(word)) continue;
+    let end = word.length;
+    while (/[^\w/=&-]/.test(word[end - 1])) end -= 1; // The full stop after it.
+    const url = /^http/i.test(word.slice(at)) ? word.slice(at, end) : `https://${word.slice(at, end)}`;
+    const fileId = extractDriveFileId(url);
+    if (!fileId || seen.has(fileId)) continue;
+    seen.add(fileId);
+    found.push({ fileId, url });
+  }
+  return found;
+}
+
+/** What is attached to an item, then what its title and text only link to. */
+function attachmentsOf(raw, materialId) {
+  const attached = extractAttachments(raw.materials, materialId);
+  const linked = driveLinksInText(`${raw.title || ''}\n${raw.description || raw.text || ''}`, attached.map((a) => a.file_id));
+  return [...attached, ...linked.map(({ fileId, url }) => ({
+    ...normalizeDriveAttachment(materialId, { id: fileId, title: 'Drive file linked in the text', alternateLink: url }), from_text: true
+  }))];
 }
 
 function normalizeLinkAttachment(materialId, link) {
@@ -175,6 +214,7 @@ const shownAt = (item) => item.scheduledTime || item.creationTime || null;
 const common = (item) => ({
   created_at: shownAt(item),
   updated_at: item.updateTime || null,
+  for_some: item.assigneeMode === 'INDIVIDUAL_STUDENTS', // Given to some students only.
   ...(item.state && item.state !== 'PUBLISHED' ? { state: item.state } : {})
 });
 
@@ -192,7 +232,7 @@ export function describeSubmission(sub) {
 
 export function normalizeCourseWork(courseId, courseWork, submissions = [], rubric = null) {
   const id = `${courseId}:courseWork:${courseWork.id}`;
-  const attachments = extractAttachments(courseWork.materials, id);
+  const attachments = attachmentsOf(courseWork, id);
 
   for (const sub of submissions || []) {
     const subAttachments = sub.assignmentSubmission?.attachments || [];
@@ -235,7 +275,7 @@ export function normalizeCourseWorkMaterial(courseId, material) {
     source_url: material.alternateLink || null,
     ...common(material),
     raw: material,
-    attachments: extractAttachments(material.materials, id)
+    attachments: attachmentsOf(material, id)
   };
 }
 
@@ -253,6 +293,6 @@ export function normalizeAnnouncement(courseId, announcement) {
     source_url: announcement.alternateLink || null,
     ...common(announcement),
     raw: announcement,
-    attachments: extractAttachments(announcement.materials, id)
+    attachments: attachmentsOf(announcement, id)
   };
 }

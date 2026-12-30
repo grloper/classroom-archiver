@@ -63,7 +63,8 @@ setup below (about 2 minutes, free).
 2. Paste your **Client ID** (only asked the first time — it’s remembered), then
    **Sign in with Google**. Approve the read-only permissions.
 3. Optionally paste a single **Classroom URL** to archive just that course, and
-   choose whether to **download attached Drive files**.
+   choose whether to **download attached Drive files**. Drive files that a post only
+   links to, in its title or text, count as attached.
 4. Click **Start archiving**. Watch the progress log. **Stop** keeps what was
    read, and **Continue** goes on from there.
 5. When it finishes you get a **report**: how much Google returned, how much is
@@ -110,9 +111,14 @@ From the viewer, click **Share** (top-right):
 - **Share link** — for small archives, the app makes a link that contains the
   whole structure. Anyone who opens it sees your courses/assignments (metadata
   and original links only — your downloaded files are *not* embedded in a link).
-- **Share the files too** — click **Export → Download a copy for sharing**, upload
-  that file anywhere public (GitHub, Drive, Dropbox…), and share a link like:
-  `…/#/view?src=<link-to-your-zip>`. The viewer loads it directly.
+  Some chats cut long links; the window says when a link is long.
+- **Share the files too** — click **Export → Download a copy for sharing** and send
+  that `.zip`. Whoever gets it opens it in the app. Drive files that a post only links
+  to in its text are not in that copy, because the class may not be allowed to open them.
+- **A link that opens the files** — put that copy in a public GitHub repository or in
+  Dropbox, paste its address in the same **Share** window and press **Make link**. The
+  app first tries that the address opens. Google Drive and OneDrive do not let other
+  pages read their files, so their addresses do not work here.
 
 Both leave out your grades, your answers, the files you handed in, your drafts and
 your account. The full `.zip` holds all of them: it is your backup, so do not

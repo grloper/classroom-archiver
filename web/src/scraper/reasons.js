@@ -54,6 +54,11 @@ export const REASONS = {
     'This link points to a file on another website, and that website did not let the app read it. Only the address is saved.',
     'Open the link and download the file yourself.'
   ),
+  linked_file_endless: entry(
+    'linked_file_endless',
+    'This link points to a file on another website that is over 2 GB or arrives too slowly to be saved here. Only the address is saved.',
+    'Open the link and download the file yourself.'
+  ),
   linked_file_busy: entry(
     'linked_file_busy',
     'This link points to a file on another website, which did not answer properly. Only the address is saved.',
