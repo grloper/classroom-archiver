@@ -561,10 +561,11 @@ h1, h2, h3, h4 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   .cc-about { font-size: 13.5px; opacity: .92; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cc-count { margin-top: auto; font-size: 13px; opacity: .92; }
 
-  .stat-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .stat-row:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat { min-width: 0; padding: 10px 12px; }
-  .stat .s-val { font-size: 20px; }
+  /* The numbers take one line, so the classes are on the first screen. */
+  .stat-row { gap: 2px 14px; margin: 0 2px 12px; }
+  .stat { flex: none; min-width: 0; display: flex; align-items: baseline; gap: 4px; padding: 0; border: 0; background: none; box-shadow: none; }
+  .stat .s-val { font-size: 14px; }
+  .stat .s-label { font-size: 13px; margin: 0; }
 
   .course-hero { padding: 18px 16px; margin-bottom: 14px; border-radius: var(--radius); }
   .course-hero h1 { font-size: 22px; }

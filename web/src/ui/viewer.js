@@ -136,9 +136,9 @@ export function renderViewer(loaded) {
     const topics = course.topics || [];
     const items = topics.reduce((n, t) => n + (t.materials || []).length, 0);
     const about = [course.section, course.teacher].filter(Boolean).join(' · ');
-    return el('button', { class: 'course-card', onClick: () => openCourse(course.id) }, [
-      el('span', { class: 'cc-name', dir: 'auto' }, course.name || 'Untitled course'),
-      about ? el('span', { class: 'cc-about', dir: 'auto' }, about) : null,
+    return el('button', { class: 'course-card', dir: 'auto', onClick: () => openCourse(course.id) }, [
+      el('span', { class: 'cc-name' }, course.name || 'Untitled course'),
+      about ? el('span', { class: 'cc-about' }, about) : null,
       el('span', { class: 'cc-count' }, `${items} ${items === 1 ? 'item' : 'items'}`)
     ]);
   }

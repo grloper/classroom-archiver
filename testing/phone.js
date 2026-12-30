@@ -3,14 +3,14 @@
  * page wider than the screen, what sticks out, what is too small for a finger,
  * what catches a scrolling finger, which fields make an iPhone zoom.
  *
- * Open testing/phone.html?scene=course&data=long. `app` can point to another
+ * Open testing/phone.html?scene=home,course&widths=360,412&data=long. `app` can point to another
  * copy of the app on the same site, to compare before and after. Made-up data.
  */
 import { importFile } from '../web/src/archive/importer.js';
 import { exportZip } from '../web/src/archive/exporter.js';
 
 const ask = new URLSearchParams(location.search);
-const scene = ask.get('scene') || 'home';
+const scenes = (ask.get('scene') || 'home').split(',');
 const height = Number(ask.get('height')) || 740;
 const widths = (ask.get('widths') || '360,390,412').split(',').map(Number);
 const app = ask.get('app') || '../web/index.html';
@@ -57,8 +57,8 @@ function measure(win) {
   const wide = doc.documentElement.clientWidth;
   const all = [...doc.body.querySelectorAll('*')].filter((n) => !n.closest('svg') || n.tagName === 'svg').filter(isShown);
   const clips = (n) => { for (let p = n.parentElement; p && p !== doc.body; p = p.parentElement) if (win.getComputedStyle(p).overflowX !== 'visible') return p; return null; };
-  const uniq = (list) => [...new Set(list)].slice(0, 6).join(', ') || 'none';
-  const count = (list) => { const m = new Map(); list.forEach((x) => m.set(x, (m.get(x) || 0) + 1)); return [...m].slice(0, 12).map(([x, n]) => (n > 1 ? `${x} ×${n}` : x)).join(', ') || 'none'; };
+  const uniq = (list) => [...new Set(list)].slice(0, 6).join(', ');
+  const count = (list) => { const m = new Map(); list.forEach((x) => m.set(x, (m.get(x) || 0) + 1)); return [...m].slice(0, 12).map(([x, n]) => (n > 1 ? `${x} ×${n}` : x)).join(', '); };
   const out = all.filter((n) => { const r = n.getBoundingClientRect(); return r.width && (r.right > wide + 1 || r.left < -1) && !clips(n); }).map(nameOf);
   const sideways = all.filter((n) => n.scrollWidth > n.clientWidth + 1 && ['auto', 'scroll'].includes(win.getComputedStyle(n).overflowX) && n.clientWidth).map((n) => `${nameOf(n)} (${n.scrollWidth} in ${n.clientWidth})`);
   const boxes = all.filter((n) => n.scrollHeight > n.clientHeight + 1 && ['auto', 'scroll'].includes(win.getComputedStyle(n).overflowY) && n.clientHeight).map(nameOf);
@@ -73,10 +73,10 @@ function measure(win) {
   }).map((n) => nameOf(n));
   const fields = all.filter((n) => n.matches('input:not([type=checkbox]):not([type=file]), select, textarea') && parseFloat(win.getComputedStyle(n).fontSize) < 16).map(nameOf);
   return [
-    `screen ${wide} · page ${doc.documentElement.scrollWidth} wide, ${doc.documentElement.scrollHeight} high`,
-    `sticks out: ${uniq(out)}`, `moves sideways inside: ${uniq(sideways)}`, `scrolls inside the page: ${count(boxes)}`,
-    `too small for a finger: ${count(small)}`, `fields that zoom: ${uniq(fields)}`
-  ].join('\n  ');
+    `screen ${wide}, page ${doc.documentElement.scrollWidth} wide and ${doc.documentElement.scrollHeight} high`,
+    out.length && `STICKS OUT: ${uniq(out)}`, sideways.length && `moves sideways inside: ${uniq(sideways)}`, boxes.length && `scrolls inside the page: ${count(boxes)}`,
+    small.length && `TOO SMALL for a finger: ${count(small)}`, fields.length && `ZOOMS: ${uniq(fields)}`
+  ].filter(Boolean).join(' | ');
 }
 
 const click = async (win, ...selectors) => {
@@ -119,7 +119,7 @@ const steps = {
   }
 };
 
-async function show(width, zip) {
+async function show(scene, width, zip) {
   const frame = document.createElement('iframe');
   frame.style.width = `${width}px`; frame.style.height = `${height}px`;
   const start = scene === 'landing' ? '#/' : ['scrape', 'url'].includes(scene) ? '#/scrape' : zip ? '#/' : '#/demo';
@@ -129,21 +129,21 @@ async function show(width, zip) {
   // A phone's scroll bar lies over the page and takes no room.
   win.document.head.append(Object.assign(win.document.createElement('style'), { textContent: '::-webkit-scrollbar{display:none}' }));
   await wait(600);
-  if (zip) {
+  if (zip && steps[scene] && start === '#/') {
     const input = win.document.querySelector('.dropzone input');
     const drop = new win.DataTransfer();
     drop.items.add(new win.File([zip], 'made-up.zip', { type: 'application/zip' }));
     input.files = drop.files;
     input.dispatchEvent(new win.Event('change', { bubbles: true }));
   }
-  if (start === '#/demo' || zip) for (let n = 0; n < 60 && !win.document.querySelector('.viewer'); n += 1) await wait(100);
+  if (steps[scene] && scene !== 'url') for (let n = 0; n < 60 && !win.document.querySelector('.viewer'); n += 1) await wait(100);
   await wait(200);
   const said = [];
   try { await steps[scene]?.(win, (text) => said.push(text)); } catch (err) { said.push(`STOPPED: ${err.message}`); }
-  return [measure(win), ...said].join('\n  ');
+  return `${scene}: ${[measure(win), ...said].join(' | ')}`;
 }
 
-const zip = ask.get('data') === 'long' && !['landing', 'scrape', 'url'].includes(scene) ? await longZip() : null;
+const zip = ask.get('data') === 'long' ? await longZip() : null;
 const lines = [];
-for (const width of widths) lines.push(await show(width, zip));
-document.getElementById('out').textContent = `${scene} · ${lines.join('\n')}`;
+for (const scene of scenes) for (const width of widths) lines.push(await show(scene, width, zip));
+document.getElementById('out').textContent = lines.join('\n');
