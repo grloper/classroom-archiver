@@ -33,18 +33,16 @@ jobs:
         run: npm audit --audit-level=low
       - name: OSV-Scanner
         continue-on-error: true
-        run: docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:latest scan source --lockfile /src/package-lock.json
+        run: docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612 scan source --lockfile /src/package-lock.json
       - name: retire.js
         run: |
-          npx --yes retire --version
-          npx --yes retire --path web --verbose
-          npx --yes retire --path src/api/ui --verbose
+          npx --yes retire@6.1.3 --version
+          npx --yes retire@6.1.3 --path web --verbose
+          npx --yes retire@6.1.3 --path src/api/ui --verbose
       - name: facts
         run: |
-          for a in actions/upload-pages-artifact@v3 actions/deploy-pages@v4 actions/upload-artifact@v4 actions/download-artifact@v4; do echo "$a"; git ls-remote --tags "https://github.com/${a%@*}" "${a#*@}*" | tail -5; done
-          for i in ghcr.io/google/osv-scanner:latest ghcr.io/gitleaks/gitleaks:latest ghcr.io/zaproxy/zaproxy:stable semgrep/semgrep:latest; do docker pull -q "$i"; docker inspect --format '{{index .RepoDigests 0}}' "$i"; done
-          curl -sIL -H 'Origin: http://127.0.0.1:4317' https://cdn.tailwindcss.com/3.4.17 | grep -i 'http/\|access-control\|location'
-          curl -sL https://cdn.tailwindcss.com/3.4.17 | openssl dgst -sha256 -binary | openssl base64 -A
+          npm audit fix --package-lock-only --ignore-scripts || true
+          git diff package-lock.json
 
   code:
     name: code (Semgrep)
@@ -56,7 +54,7 @@ jobs:
           persist-credentials: false
       - name: Semgrep
         run: >
-          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:latest semgrep scan --metrics=off --error
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 semgrep scan --metrics=off --error
           --config p/javascript --config p/nodejs --config p/security-audit --config p/owasp-top-ten --config p/secrets --config p/github-actions
           --exclude docs .
 
@@ -70,7 +68,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: gitleaks, every commit
-        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:latest git /repo --redact --verbose
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --verbose
 
   site:
     name: site and local server (OWASP ZAP)
@@ -88,10 +86,10 @@ jobs:
         run: |
           node scripts/serve-web.js > web.log 2>&1 &
           node src/api/server.js > server.log 2>&1 &
-          for i in $(seq 30); do curl -sf http://127.0.0.1:8080/ > /dev/null && curl -sf http://127.0.0.1:4317/health && break; sleep 1; done
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:8080/ > /dev/null && curl -sf http://127.0.0.1:4317/health && break; sleep 1; done
       - name: ZAP attacks the web app
-        run: docker run --rm --network host ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py -t http://127.0.0.1:8080/ -m 2 -T 8 -I
+        run: docker run --rm --network host ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c zap-full-scan.py -t http://127.0.0.1:8080/ -m 2 -T 8 -I
       - name: ZAP attacks the local server
-        run: docker run --rm --network host ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py -t http://127.0.0.1:4317/ -m 2 -T 8 -I
+        run: docker run --rm --network host ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c zap-full-scan.py -t http://127.0.0.1:4317/ -m 2 -T 8 -I
       - name: Both are still running
         run: curl -sf http://127.0.0.1:8080/ > /dev/null && curl -sf http://127.0.0.1:4317/health

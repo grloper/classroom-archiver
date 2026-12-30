@@ -28,6 +28,7 @@
 - The local engine no longer lets two attachments of one name overwrite each other,
   can save long names in every language, and keeps its sign-in and grades readable
   for their owner only.
+- Three packages that the local engine no longer used are gone, and the others are up to date.
 - Every pull request is checked with npm audit, OSV-Scanner, retire.js, Semgrep,
   gitleaks and OWASP ZAP.
 
