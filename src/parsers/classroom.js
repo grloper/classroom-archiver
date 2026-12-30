@@ -70,13 +70,16 @@ function normalizeDriveAttachment(materialId, driveFile) {
   };
 }
 
+const GOOGLE_FILE_HOST = /^(drive|docs|sheets|slides|script|jamboard|vids)\.google\.com$/;
+
+/** Drive id inside a Google Drive/Docs link. Links to other sites never count, whatever they look like. */
 export function extractDriveFileId(url) {
-  if (!url || typeof url !== 'string') return null;
-  const m1 = url.match(/\/(?:d|folders|file\/d|document\/d|presentation\/d|spreadsheets\/d)\/([a-zA-Z0-9_-]{15,})/);
-  if (m1) return m1[1];
-  const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
-  if (m2) return m2[1];
-  return null;
+  if (!url || typeof url !== 'string' || !URL.canParse(url)) return null;
+  const parsed = new URL(url);
+  if (!GOOGLE_FILE_HOST.test(parsed.hostname)) return null;
+  const inPath = parsed.pathname.match(/\/(?:d|folders)\/([\w-]{15,})(?:\/|$)/);
+  const inQuery = /^[\w-]{15,}$/.test(parsed.searchParams.get('id') || '') ? parsed.searchParams.get('id') : null;
+  return inPath?.[1] || inQuery;
 }
 
 function normalizeLinkAttachment(materialId, link) {
@@ -136,22 +139,50 @@ function normalizeFormAttachment(materialId, form) {
   };
 }
 
+/** Gemini Gems, NotebookLM notebooks, and kinds Google adds later: the link and Google's own words are kept. */
+function normalizeOtherAttachment(materialId, material) {
+  const [kind, value] = Object.entries(material).find(([, v]) => v && typeof v === 'object') || ['unknown', material];
+  const url = value.url || value.alternateLink || null;
+  return {
+    id: `${materialId}:${kind}:${hash(JSON.stringify(material))}`,
+    material_id: materialId,
+    filename: value.title || value.name || kind,
+    mime_type: '',
+    local_path: null,
+    download_url: null,
+    source_url: url,
+    provider: ['gem', 'notebook'].includes(kind) ? kind : 'unknown',
+    file_id: null,
+    raw: material
+  };
+}
+
+/** One attachment for every entry Google returned; none is dropped because its kind is new. */
 export function extractAttachments(materials = [], materialId) {
   const attachments = [];
 
   for (const material of materials || []) {
     if (!material) continue;
+    // Classroom spells it youtubeVideo in teacher materials and youTubeVideo in submissions.
+    const video = material.youtubeVideo || material.youTubeVideo;
     if (material.driveFile) attachments.push(normalizeDriveAttachment(materialId, material.driveFile));
     else if (material.link) attachments.push(normalizeLinkAttachment(materialId, material.link));
-    else if (material.youtubeVideo) attachments.push(normalizeYoutubeAttachment(materialId, material.youtubeVideo));
+    else if (video) attachments.push(normalizeYoutubeAttachment(materialId, video));
     else if (material.form) attachments.push(normalizeFormAttachment(materialId, material.form));
     else if (material.id || material.alternateLink || material.webViewLink) {
       attachments.push(normalizeDriveAttachment(materialId, material));
     } else if (material.url || material.href) {
       attachments.push(normalizeLinkAttachment(materialId, material));
-    }
+    } else attachments.push(normalizeOtherAttachment(materialId, material));
   }
 
+  // The same thing attached twice to one item is two attachments.
+  const seen = new Set();
+  for (const attachment of attachments) {
+    const base = attachment.id;
+    for (let n = 2; seen.has(attachment.id); n += 1) attachment.id = `${base}#${n}`;
+    seen.add(attachment.id);
+  }
   return attachments;
 }
 

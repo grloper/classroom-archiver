@@ -9,7 +9,7 @@
 export const config = {
   /** Shown in the header and exported archives. */
   appName: 'Classroom Archiver',
-  version: '2.0.0',
+  version: '2.1.0',
 
   google: {
     /**
@@ -37,8 +37,8 @@ export const config = {
     ]
   },
 
-  /** Course states to include when scraping. */
-  courseStates: ['ACTIVE', 'ARCHIVED'],
+  /** Course states to include when scraping: every state Google has, so no course is left out unnoticed. */
+  courseStates: ['ACTIVE', 'ARCHIVED', 'PROVISIONED', 'DECLINED', 'SUSPENDED'],
 
   /** A shareable archive embedded directly in a link must stay under this size. */
   maxInlineShareBytes: 32_000

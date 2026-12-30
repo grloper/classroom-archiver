@@ -5,18 +5,25 @@ import { toast } from './toast.js';
 import { renderLanding } from './landing.js';
 import { renderScraper } from './scraperView.js';
 import { renderViewer } from './viewer.js';
+import { hasUnmarkedWork } from '../archive/format.js';
 import { importFile, importFromUrl, importFromShareData } from '../archive/importer.js';
-import { exportZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
+import { exportZip, exportShareZip, exportJson, triggerDownload, suggestFilename, buildInlineShareLink } from '../archive/exporter.js';
 
-const state = { loaded: null };
+/** `fresh` is an archive that was just made and exists only in this tab until it is saved. */
+const state = { loaded: null, busy: false, fresh: null, unfinished: false, hash: null, wizard: null };
 let appRoot;
 let contentRoot;
+let shown = 0; // Counts pages, so that something slow can tell whether its page is still the one on screen.
 
 export function startApp(rootEl) {
   appRoot = rootEl;
   initTheme();
   mount(appRoot, [renderTopbar(), (contentRoot = el('div', { class: 'content' }))]);
   window.addEventListener('hashchange', route);
+  // A fresh archive lives only in this tab until it is saved.
+  window.addEventListener('beforeunload', (e) => {
+    if (wouldLose()) e.preventDefault();
+  });
   route();
 }
 
@@ -69,12 +76,51 @@ function parseHash() {
   return { path: path || '/', params: new URLSearchParams(queryStr || '') };
 }
 
+const isUnsaved = () => Boolean(state.fresh && !state.fresh.exported);
+const wouldLose = () => state.busy || state.unfinished || isUnsaved();
+
+/** Leaving the page that holds an unsaved archive throws it away, so it takes a yes. */
+function mayLeave() {
+  if (!wouldLose()) return true;
+  const question = state.busy || (state.unfinished && !isUnsaved())
+    ? 'The archive is not finished. Leave this page and lose what was read so far?'
+    : `This archive was not saved yet. Leave and lose it? To keep it, press Cancel${state.wizard ? ', then Open and save it,' : ''} and use Export → Download .zip.`;
+  if (!window.confirm(question)) return false;
+  state.wizard?.stop();
+  state.busy = false;
+  state.unfinished = false;
+  state.fresh = null;
+  return true;
+}
+
 async function route() {
   const { path, params } = parseHash();
+  const opensFresh = path === '/view' && ![...params].length && state.loaded && state.loaded === state.fresh;
+  if (state.hash !== null && wouldLose() && !opensFresh) {
+    if (location.hash === state.hash) return undefined; // Back from a Cancel: the page is still there.
+    if (!mayLeave()) {
+      location.hash = state.hash;
+      return undefined;
+    }
+  }
+  shown += 1;
+  state.hash = location.hash;
+  state.wizard = null;
+  state.unfinished = false;
 
   if (path === '/scrape') {
     setLoaded(null);
-    return show(renderScraper({ onComplete: (loaded) => { setLoaded(loaded); navigate('#/view'); } }));
+    // A run that was left behind still ends a moment later; it has no say any more.
+    const current = (act) => (value) => { if (state.wizard === wizard) act(value); };
+    const wizard = renderScraper({
+      onReady: current((loaded) => { state.fresh = loaded; }),
+      onComplete: current((loaded) => { setLoaded(loaded); navigate('#/view'); }),
+      onBusy: current((busy) => { state.busy = busy; }),
+      onUnfinished: current((unfinished) => { state.unfinished = unfinished; }),
+      mayReplace: () => !isUnsaved() || window.confirm('The archive you just made was not saved. Make a new one in its place? To keep it, press Cancel, then Open and save it.')
+    });
+    state.wizard = wizard;
+    return show(wizard);
   }
 
   if (path === '/demo') {
@@ -86,15 +132,22 @@ async function route() {
       return loadInto(() => importFromShareData(params.get('data')), 'Opening shared archive…');
     }
     if (params.get('src')) {
-      return loadInto(() => importFromUrl(params.get('src')), 'Loading archive…');
+      return loadInto((options) => importFromUrl(params.get('src'), options), 'Loading archive…');
     }
-    if (state.loaded) return show(renderViewer(state.loaded));
+    if (state.loaded) {
+      try {
+        return show(renderViewer(state.loaded));
+      } catch (err) {
+        console.error(err);
+        toast('This archive cannot be shown. Its index does not look like one of ours.', 'error', 6000);
+      }
+    }
   }
 
   // Landing / Import view if no active archive
   setLoaded(null);
   show(renderLanding({
-    onFile: (file) => loadInto(() => importFile(file), 'Opening archive…'),
+    onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
     onUrl: (url) => navigate(`#/view?src=${encodeURIComponent(url)}`),
     onDemo: () => navigate('#/demo'),
     onScrape: () => navigate('#/scrape')
@@ -102,21 +155,29 @@ async function route() {
 }
 
 async function loadInto(loader, message) {
-  show(loadingScreen(message));
+  if (!mayLeave()) return;
+  const mine = (shown += 1);
+  const screen = loadingScreen(message);
+  show(screen);
   try {
-    const loaded = await loader();
+    const loaded = await loader({ onProgress: (p) => { screen.querySelector('h3').textContent = p.message; } });
+    if (mine !== shown) { // The person went on to another page meanwhile.
+      loaded.dispose();
+      return;
+    }
     setLoaded(loaded);
     if (location.hash !== '#/view') {
       location.hash = '#/view';
     } else {
-      show(renderViewer(loaded));
+      await route();
     }
   } catch (err) {
+    if (mine !== shown) return;
     console.error(err);
     toast(err.message || 'Could not open that archive.', 'error', 6000);
     setLoaded(null);
     show(renderLanding({
-      onFile: (file) => loadInto(() => importFile(file), 'Opening archive…'),
+      onFile: (file) => loadInto((options) => importFile(file, options), 'Opening archive…'),
       onUrl: (url) => navigate(`#/view?src=${encodeURIComponent(url)}`),
       onDemo: () => navigate('#/demo'),
       onScrape: () => navigate('#/scrape')
@@ -131,6 +192,7 @@ function setLoaded(loaded) {
 }
 
 function closeArchive() {
+  if (!mayLeave()) return;
   setLoaded(null);
   navigate('#/');
 }
@@ -147,38 +209,67 @@ function loadingScreen(message) {
 }
 
 // ---------- Export & Share ----------
-function loadedFilesForExport() {
+function loadedFilesForExport(loaded) {
   // Convert LoadedArchive.files (Map path→Blob) into the exporter's shape.
   const files = new Map();
-  for (const [path, blob] of state.loaded.files.entries()) files.set(path, { blob });
+  for (const [path, blob] of loaded.files.entries()) files.set(path, { blob });
   return files;
 }
 
+/** Older archives do not mark whose file is whose, so those files stay out of anything shared. */
+const unsureNote = (loaded) => (hasUnmarkedWork(loaded.graph)
+  ? ' This archive was made by an older version that did not mark which files are yours, so all Drive files of assignments are left out.' : '');
+
 function openExportMenu() {
+  const { loaded } = state; // Packing takes a while, and another archive may be opened meanwhile.
   const overlay = modalShell('Export archive');
   const body = overlay._body;
-  const hasFiles = state.loaded.hasFiles;
+  const hasFiles = loaded.hasFiles;
   mount(body, [
     exportOption('download', 'Download .zip', hasFiles
-      ? 'Complete archive with all downloaded files included. Best for backups and sharing.'
+      ? 'Everything: all files, your own work and grades. This is your backup; keep it to yourself.'
       : 'Archive structure and metadata (this archive has no bundled files).', async (btn) => {
       btn.disabled = true;
       mount(btn, [icon('spinner', { size: 16, class: 'spin' }), 'Packaging…']);
       try {
-        const blob = await exportZip(state.loaded.archive, loadedFilesForExport(), {
+        let problems = null;
+        const blob = await exportZip(loaded.archive, loadedFilesForExport(loaded), {
+          integrity: loaded.integrity,
+          onProblems: (p) => { problems = p; },
           onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
         });
-        triggerDownload(blob, suggestFilename(state.loaded.archive, 'zip'));
+        triggerDownload(blob, suggestFilename(loaded.archive, 'zip'));
         overlay.remove();
-        toast('Archive downloaded.', 'success');
+        loaded.exported = true;
+        const lost = problems ? problems.missing.length + problems.damaged.length : 0;
+        if (lost) toast(`Saved, but ${lost} files were already missing or damaged in the archive you opened. The report lists them.`, 'error', 9000);
+        else toast('Archive downloaded. Every file in it was checked.', 'success');
       } catch (err) {
         toast(err.message, 'error', 6000);
         btn.disabled = false;
         mount(btn, 'Download .zip');
       }
     }),
-    exportOption('file', 'Download .json', 'Lightweight metadata only (no files). Great for a quick, tiny backup or to re-share structure.', (btn) => {
-      triggerDownload(exportJson(state.loaded.archive), suggestFilename(state.loaded.archive, 'json'));
+    exportOption('share', 'Download a copy for sharing', `A .zip with the class material${hasFiles ? ' and its files' : ''}, without your grades, your own work, your drafts and your account.${unsureNote(loaded)}`, async (btn) => {
+      btn.disabled = true;
+      try {
+        let lost = 0;
+        const blob = await exportShareZip(loaded.archive, loadedFilesForExport(loaded), {
+          integrity: loaded.integrity,
+          onProblems: (p) => { lost = p.missing.length + p.damaged.length; },
+          onProgress: (p) => { if (p.message) mount(btn, [icon('spinner', { size: 16, class: 'spin' }), p.message]); }
+        });
+        triggerDownload(blob, suggestFilename(loaded.archive, 'zip').replace(/\.zip$/, '-to-share.zip'));
+        overlay.remove();
+        if (lost) toast(`Copy for sharing downloaded, but ${lost} files are missing or damaged in the archive you opened. The report inside lists them.`, 'error', 9000);
+        else toast('Copy for sharing downloaded.', 'success');
+      } catch (err) {
+        toast(err.message, 'error', 6000);
+        overlay.remove();
+      }
+    }),
+    exportOption('file', 'Download .json', 'The text and links only, no files. It also holds your grades, your own work and your account, so keep it to yourself.', (btn) => {
+      triggerDownload(exportJson(loaded.archive), suggestFilename(loaded.archive, 'json'));
       overlay.remove();
       toast('JSON downloaded.', 'success');
     })
@@ -194,18 +285,19 @@ async function openShare() {
       el('div', { style: { marginTop: '10px' } }, 'Generating link…')
     ])
   ]);
-  const inline = await buildInlineShareLink(state.loaded.archive);
+  const { loaded } = state;
+  const inline = await buildInlineShareLink(loaded.archive);
   const children = [];
 
   if (inline.ok) {
-    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Files are not included in a link; use the .zip to share downloaded files.'));
+    children.push(el('p', { class: 'small muted' }, 'Anyone with this link can view the courses, assignments and structure — no login or install. Your grades and your own work are left out. Files are not included in a link.' + unsureNote(loaded)));
     children.push(linkRow(inline.url));
   } else {
     children.push(el('div', { class: 'notice' }, [icon('info', { size: 18 }), inline.reason]));
   }
   children.push(el('div', { class: 'divider-or', style: { margin: '18px 0' } }, 'to share files too'));
   children.push(el('p', { class: 'small muted' }, [
-    'Download the ', el('strong', {}, '.zip'), ' (Export → Download .zip), upload it anywhere public (GitHub, Drive, Dropbox…), then share a link like:'
+    'Use ', el('strong', {}, 'Export → Download a copy for sharing'), ', upload that file anywhere public (GitHub, Drive, Dropbox…), then share a link like the one below. Do not upload the full .zip: it also holds your grades, your own work and your account.'
   ]));
   children.push(el('div', { class: 'mono', style: { padding: '10px 12px', background: 'var(--bg-sunken)', borderRadius: '8px', wordBreak: 'break-all' } },
     `${location.origin}${location.pathname}#/view?src=<link-to-your-zip>`));

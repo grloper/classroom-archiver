@@ -41,7 +41,10 @@ const PROVIDER_LABELS = {
   drive: 'Drive file',
   link: 'Link',
   youtube: 'YouTube',
-  form: 'Google Form'
+  form: 'Google Form',
+  gem: 'Gemini Gem',
+  notebook: 'NotebookLM notebook',
+  unknown: 'Attachment'
 };
 
 export function providerLabel(provider) {

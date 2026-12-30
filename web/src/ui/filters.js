@@ -26,7 +26,7 @@ function matchesText(haystackParts, needle) {
 
 function attachmentPasses(att, filters) {
   if (filters.providers.length && !filters.providers.includes(att.provider)) return false;
-  if (filters.downloadedOnly && !(att.status === 'complete' && att.local_path)) return false;
+  if (filters.downloadedOnly && !att.local_path) return false;
   return true;
 }
 

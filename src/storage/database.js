@@ -378,8 +378,10 @@ export class ArchiveDatabase {
       attachmentsByMaterial.get(attachment.material_id).push(normalized);
     }
 
+    // A topic that could not be read must not take its items with it.
+    const topicIds = new Set(topics.map((topic) => topic.id));
     for (const material of materials) {
-      const topicKey = material.topic_id || `${material.course_id}:uncategorized`;
+      const topicKey = topicIds.has(material.topic_id) ? material.topic_id : `${material.course_id}:uncategorized`;
       if (!materialsByTopic.has(topicKey)) materialsByTopic.set(topicKey, []);
       materialsByTopic.get(topicKey).push({
         id: material.id,

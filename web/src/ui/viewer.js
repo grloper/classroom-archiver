@@ -1,8 +1,9 @@
-import { el, clear, mount, icon, providerIcon } from '../util/dom.js';
+import { el, mount, icon, providerIcon, safeUrl } from '../util/dom.js';
 import { bytesToSize, formatDate, dueLabel, providerLabel, materialTypeLabel } from '../util/format.js';
 import { countGraph } from '../archive/format.js';
 import { applyFilters, emptyFilters, collectTypes, collectProviders } from './filters.js';
 import { openAttachment } from './preview.js';
+import { renderReport } from './reportPanel.js';
 
 /**
  * The interactive dashboard: course sidebar + searchable, filterable content.
@@ -20,6 +21,8 @@ export function renderViewer(loaded) {
 
   const allTypes = collectTypes(graph);
   const allProviders = collectProviders(graph);
+
+  const report = renderReport(loaded.archive, { integrity: loaded.integrity });
 
   const sidebar = el('aside', { class: 'sidebar' });
   const content = el('div', { class: 'view-content' });
@@ -154,7 +157,7 @@ export function renderViewer(loaded) {
       }, [
         topicsList.length ? toggleBtn : el('span', { style: { width: '13px' } }),
         icon('book', { size: 16 }),
-        el('span', { class: 'ci-name' }, c.name || 'Untitled course'),
+        el('span', { class: 'ci-name', dir: 'auto' }, c.name || 'Untitled course'),
         el('span', { class: 'ci-count' }, String(items2))
       ]);
 
@@ -208,6 +211,7 @@ export function renderViewer(loaded) {
 
     const nodes = [];
     if (selectedCourseId === null && !selectedTopicId) {
+      if (report) nodes.push(report);
       nodes.push(statRow(counts, loaded.hasFiles));
     }
     for (const course of filtered.courses || []) {
@@ -262,7 +266,9 @@ export function renderViewer(loaded) {
     if (mat.due_date) {
       meta.push(el('span', { class: 'badge due' }, [icon('calendar', { size: 13 }), dueLabel(mat.due_date) || formatDate(mat.due_date)]));
     }
-    const classroomUrl = mat.source_url || mat.alternateLink || mat.url || (mat.raw && mat.raw.alternateLink) || buildClassroomItemUrl(mat);
+    if (mat.state) meta.push(el('span', { class: 'badge' }, mat.state === 'DRAFT' ? 'Draft' : mat.state));
+    if (mat.max_points != null) meta.push(el('span', { class: 'badge' }, `${mat.max_points} points`));
+    const classroomUrl = safeUrl(mat.source_url || mat.alternateLink || mat.url || (mat.raw && mat.raw.alternateLink) || (mat.synthetic ? null : buildClassroomItemUrl(mat)));
     if (classroomUrl) {
       meta.push(el('a', {
         class: 'badge',
@@ -274,10 +280,13 @@ export function renderViewer(loaded) {
     }
 
     const body = [
-      el('div', { class: 'material-title' }, mat.title || 'Untitled'),
+      el('div', { class: 'material-title', dir: 'auto' }, mat.title || 'Untitled'),
       el('div', { class: 'material-meta' }, meta)
     ];
-    if (mat.description) body.push(el('div', { class: 'material-desc' }, mat.description));
+    if (mat.description) body.push(el('div', { class: 'material-desc', dir: 'auto' }, mat.description));
+    if (mat.choices?.length) body.push(el('ul', { class: 'material-choices', dir: 'auto' }, mat.choices.map((c) => el('li', {}, c))));
+    if (Array.isArray(mat.rubric?.criteria)) body.push(renderRubric(mat.rubric));
+    for (const sub of mat.submissions || []) body.push(renderSubmission(sub, mat));
     const attList = mat.attachments || [];
     if (attList.length) {
       body.push(el('div', { class: 'attach-list' }, attList.map(renderAttachment)));
@@ -291,8 +300,21 @@ export function renderViewer(loaded) {
     ]);
   }
 
+  function renderSubmission(sub, mat) {
+    const facts = [
+      SUBMISSION_STATES[sub.state] || null,
+      sub.late ? 'Late' : null,
+      sub.grade != null ? `Grade: ${sub.grade}${mat.max_points != null ? ` / ${mat.max_points}` : ''}` : null
+    ].filter(Boolean).join(' · ');
+    if (!facts && sub.answer == null) return null;
+    return el('div', { class: 'submission' }, [
+      el('div', { class: 'small' }, [el('strong', {}, 'My work'), facts ? ` · ${facts}` : '']),
+      sub.answer != null ? el('div', { class: 'material-desc', dir: 'auto' }, sub.answer) : null
+    ]);
+  }
+
   function renderAttachment(att) {
-    const downloaded = att.status === 'complete' && att.local_path;
+    const downloaded = ['complete', 'partial'].includes(att.status) && att.local_path;
     const isSubmission = att.is_submission || (att.filename && att.filename.startsWith('[My Submission]'));
     const classes = ['attach'];
     if (downloaded) classes.push('downloaded');
@@ -302,18 +324,22 @@ export function renderViewer(loaded) {
       ? `${providerLabel(att.provider)} · ${bytesToSize(att.bytes)}`
       : att.source_url || att.download_url ? `${providerLabel(att.provider)} · opens source` : providerLabel(att.provider);
 
+    if (att.status === 'failed') { sub = `Not saved: ${att.reason || att.skipped_reason || 'no reason was recorded'}`; classes.push('failed'); }
+    if (att.status === 'partial') { sub = att.reason || `Partly saved · ${sub}`; classes.push('partial'); }
+    if (att.status === 'folder') sub = 'Drive folder · its files follow';
+    if (att.folder_path) sub = `In ${att.folder_path} · ${sub}`;
     if (isSubmission) sub = `Submission · ${sub}`;
 
     const cleanTitle = att.filename.replace(/^\[My Submission\]\s*/, '');
 
     return el('button', {
       class: classes.join(' '),
-      title: att.filename,
+      title: [att.filename, att.reason, att.help].filter(Boolean).join('\n'),
       onClick: () => openAttachment(loaded, att)
     }, [
       el('div', { class: 'attach-ic' }, icon(providerIcon(att.provider), { size: 16 })),
       el('div', { class: 'attach-info' }, [
-        el('div', { class: 'attach-name' }, [
+        el('div', { class: 'attach-name', dir: 'auto' }, [
           isSubmission ? el('span', { class: 'badge small', style: { marginRight: '6px', background: 'var(--primary-soft)', color: 'var(--primary-strong)' } }, 'My Submission') : null,
           cleanTitle
         ].filter(Boolean)),
@@ -329,9 +355,9 @@ export function renderViewer(loaded) {
     if (course.section) meta.push(el('span', {}, [icon('folder', { size: 15 }), course.section]));
     if (course.room) meta.push(el('span', {}, [icon('home', { size: 15 }), `Room ${course.room}`]));
     if (course.created_at) meta.push(el('span', {}, [icon('calendar', { size: 15 }), formatDate(course.created_at)]));
-    const children = [el('h1', {}, course.name)];
+    const children = [el('h1', { dir: 'auto' }, course.name)];
     if (meta.length) children.push(el('div', { class: 'ch-meta' }, meta));
-    if (course.description) children.push(el('div', { class: 'ch-desc' }, course.description));
+    if (course.description) children.push(el('div', { class: 'ch-desc', dir: 'auto' }, course.description));
     return el('div', { class: 'course-hero' }, children);
   }
 
@@ -343,6 +369,21 @@ export function renderViewer(loaded) {
   ]);
   return el('div', { class: 'viewer' }, [sidebar, main]);
 }
+
+function renderRubric({ criteria }) {
+  const words = (...parts) => parts.filter((p) => p != null && p !== '').join(': ');
+  return el('details', { class: 'submission' }, [
+    el('summary', { class: 'small' }, `Rubric · ${criteria.length} criteria`),
+    el('ul', { class: 'material-choices', dir: 'auto' }, criteria.map((c) => el('li', {}, [
+      words(c?.title, c?.description),
+      el('ul', {}, (Array.isArray(c?.levels) ? c.levels : []).map((l) => el('li', {}, words(l?.points != null ? `${l.points} points` : '', l?.title, l?.description))))
+    ])))
+  ]);
+}
+
+const SUBMISSION_STATES = {
+  NEW: 'Not opened', CREATED: 'Not handed in', TURNED_IN: 'Handed in', RETURNED: 'Returned', RECLAIMED_BY_STUDENT: 'Taken back'
+};
 
 function statRow(counts, hasFiles) {
   const stats = [
