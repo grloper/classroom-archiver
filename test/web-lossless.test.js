@@ -1006,13 +1006,13 @@ test('a retry that gets fewer classes keeps the classes that were there', async 
   }));
   try {
     const session = fakeSession(google);
-    for (const [first, state] of [[2, 'partial'], [3, undefined]]) {
+    for (const first of [2, 3]) {
       pages = first;
       const one = await scrapeClassroom({ session });
       pages = 1;
       const two = await scrapeClassroom({ session, cache: one.cache });
       assert.equal(two.entities.courses.length, first);
-      assert.equal(two.lists.find((l) => l.list === 'Courses')?.state, state);
+      assert.equal(two.lists.find((l) => l.list === 'Courses')?.state, 'partial'); // A new class may be on the page that failed.
       pages = 0;
       await assert.rejects(scrapeClassroom({ session, cache: one.cache }), /Could not read your list of courses/);
     }
