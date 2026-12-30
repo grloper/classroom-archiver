@@ -8,6 +8,7 @@
  */
 import { importFile } from '../web/src/archive/importer.js';
 import { exportZip } from '../web/src/archive/exporter.js';
+import { install } from './fake-classroom.js';
 
 const ask = new URLSearchParams(location.search);
 const scenes = (ask.get('scene') || 'home').split(',');
@@ -104,6 +105,21 @@ const steps = {
   more: async (win, say) => { await openCourse(win); const b = await click(win, ['.show-more']); say(`button says ${b.textContent}`); win.scrollTo(0, 700); await wait(200); },
   scrape: null,
   url: async (win) => { await click(win, ['.url-fallback-toggle']); win.scrollTo(0, 400); await wait(400); },
+  /** Signed in to the made-up Google: the list of classes to choose from, then a whole run with its report. */
+  choose: async (win) => {
+    install({ target: win });
+    win.google = { accounts: { oauth2: { initTokenClient: (c) => ({ requestAccessToken: () => setTimeout(() => c.callback({ access_token: 'made-up', expires_in: 3600, scope: c.scope }), 50) }), revoke() {} } } };
+    const id = win.document.querySelector('.field input'); id.value = 'made-up-test.apps.googleusercontent.com';
+    for (const type of ['input', 'change']) id.dispatchEvent(new win.Event(type, { bubbles: true }));
+    await click(win, ['button', /Sign in with Google/]); await wait(1500);
+    await click(win, ['.course-picker-trigger']); win.scrollTo(0, 420); await wait(300);
+  },
+  run: async (win) => {
+    await steps.choose(win);
+    await click(win, ['.course-picker-trigger']); await click(win, ['button', /Start archiving/]);
+    for (let n = 0; n < 250 && !/Open and save it/.test(win.document.body.textContent); n += 1) await wait(100);
+    win.scrollTo(0, win.document.documentElement.scrollHeight); await wait(200);
+  },
   /** Turned to a wide page and back: the same class, and one Back still leads to the list. */
   turn: async (win, say) => {
     const { style } = win.frameElement; const narrow = style.width;
@@ -133,7 +149,8 @@ const steps = {
 async function show(scene, width, zip) {
   const frame = document.createElement('iframe');
   frame.style.width = `${width}px`; frame.style.height = `${height}px`;
-  const start = scene === 'landing' ? '#/' : ['scrape', 'url'].includes(scene) ? '#/scrape' : zip ? '#/' : '#/demo';
+  const wizard = ['scrape', 'url', 'choose', 'run'].includes(scene);
+  const start = scene === 'landing' ? '#/' : wizard ? '#/scrape' : zip ? '#/' : '#/demo';
   frame.src = app + start;
   await new Promise((done) => { frame.onload = done; document.getElementById('phones').append(frame); });
   const win = frame.contentWindow;
@@ -148,7 +165,7 @@ async function show(scene, width, zip) {
     input.files = drop.files;
     input.dispatchEvent(new win.Event('change', { bubbles: true }));
   }
-  if (steps[scene] && scene !== 'url') for (let n = 0; n < 60 && !win.document.querySelector('.viewer'); n += 1) await wait(100);
+  if (steps[scene] && !wizard) for (let n = 0; n < 60 && !win.document.querySelector('.viewer'); n += 1) await wait(100);
   await wait(200);
   const said = [];
   try { await steps[scene]?.(win, (text) => said.push(text)); } catch (err) { said.push(`STOPPED: ${err.message}`); }
