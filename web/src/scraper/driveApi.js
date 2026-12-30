@@ -159,7 +159,7 @@ export async function fetchDriveItem(session, { fileId, resourceKey, known }, { 
 function orOlder(result, known) {
   if (result.state !== 'failed' || !known?.files.length) return result;
   return {
-    ...result, files: known.files, state: 'partial', modified_at: known.modified_at,
+    ...result, files: known.files, state: 'partial', older: true, modified_at: known.modified_at,
     reason: `The copy from the earlier archive is kept and may be out of date. The current one was not saved: ${result.reason}`
   };
 }
@@ -193,10 +193,18 @@ async function listFolder(session, folder, resourceKey, signal) {
       break;
     }
   } while (pageToken);
+  if (!why) return { state: 'folder', files: [], children: byName(children) };
+  return someChildren({ ...why, children: byName(children) });
+}
+
+function byName(children) {
   const by = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
-  const list = [...children.values()].sort((x, y) => by(x.name, y.name) || by(x.id, y.id));
-  if (!why) return { state: 'folder', files: [], children: list };
-  return { state: 'partial', files: [], children: list, ...why, reason: `Only ${list.length} files of this folder could be listed. ${why.reason}` };
+  return [...children.values()].sort((x, y) => by(x.name, y.name) || by(x.id, y.id));
+}
+
+function someChildren({ cause, ...why }) {
+  const because = cause || why.reason;
+  return { ...why, state: 'partial', files: [], cause: because, reason: `Only ${why.children.length} files of this folder could be listed. ${because}` };
 }
 
 async function asFile(blob, target, name) {
@@ -278,8 +286,36 @@ async function exportAll(session, meta, resourceKey, signal) {
   if (!problems.length) return { state: 'saved', files };
   const why = { ...(problems.find((p) => p.retryable) || problems[0]), target: undefined };
   if (!files.length) return { state: 'failed', files, ...why };
-  const missing = problems.filter((p) => keep.includes(p.target)).map((p) => p.target.label.toUpperCase()).join(' and ');
-  return { state: 'partial', files, ...why, reason: `Saved as ${files.map((f) => f.label).join(', ')}, without the ${missing} copy. ${why.reason}` };
+  return someCopies(meta.mimeType, files, why);
+}
+
+/** Some of the copies we always want are here, but not all. */
+function someCopies(googleType, files, { cause, ...why }) {
+  const missing = EXPORT_TARGETS[googleType].keep.filter((t) => !files.some((f) => f.label === t.label)).map((t) => t.label.toUpperCase());
+  const because = cause || why.reason;
+  return { ...why, state: 'partial', files, cause: because, reason: `Saved as ${files.map((f) => f.label).join(', ')}, without the ${missing.join(' and ')} copy. ${because}` };
+}
+
+/**
+ * Two tries at one file or folder, neither of them whole: what each of them got
+ * belongs in the archive. Copies of two versions of a document are not mixed.
+ */
+export function joinTries(earlier, now) {
+  if (!earlier || !['failed', 'partial'].includes(now.state)) return now;
+  if (now.state === 'failed' || (now.older && !earlier.older)) return earlier;
+  if (now.older) return now;
+  if (now.children && earlier.children) {
+    const children = byName(new Map([...earlier.children, ...now.children].map((c) => [c.id, c])));
+    return someChildren({ ...now, children });
+  }
+  const targets = EXPORT_TARGETS[now.google_type];
+  if (!targets || !now.modified_at || now.modified_at !== earlier.modified_at) return now;
+  const all = new Map([...earlier.files, ...now.files].map((f) => [f.label, f]));
+  const order = [...targets.keep, ...targets.instead].map((t) => t.label);
+  const files = [...all.values()].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  if (targets.keep.some((t) => !all.has(t.label))) return someCopies(now.google_type, files, now);
+  const { resolved_id, name, google_type, modified_at, link } = now;
+  return { state: 'saved', files, resolved_id, name, google_type, modified_at, link };
 }
 
 /** Google Vids can only be fetched through Drive's long-running download. */

@@ -230,3 +230,18 @@ test('an archive that opens too late does not cover the page the person went on 
     assert.equal(page.button(/^Export/), undefined, name);
   }
 }));
+
+test('signing in again keeps the chosen class for the same person, and clears it for another', () => open(async (page) => {
+  page.nextSignIn.push({ access_token: 'A', scope: 'only-one' });
+  page.button(/Sign in/).click();
+  await page.until(() => /All courses/.test(page.text()));
+  await page.choose('Beta');
+  for (const [token, chosen] of [['A', '1 of 2 selected'], ['B', 'All courses (2)']]) {
+    page.nextSignIn.push({ access_token: token, scope: 'only-one' });
+    page.button(/Sign in again/).click();
+    await page.until(() => new RegExp(`Connected as ${token}|permissions were left`).test(page.text()) && page.button(/Sign in again/)?.disabled === false);
+    await page.until(() => !/Loading courses/.test(page.text()));
+    await page.pause(20);
+    assert.equal(page.root.querySelector('.course-picker-trigger').textContent, chosen);
+  }
+}));

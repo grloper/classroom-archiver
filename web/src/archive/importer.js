@@ -187,7 +187,7 @@ async function importZipBlob(blob, onProgress) {
     }
     copies.forEach((entry) => used.add(entry));
     const { data, checked } = best;
-    const reason = best.reason || (!info.sha256 && before.damaged.has(path) ? 'It was already damaged in the copy this one was made from.' : null) || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
+    const reason = best.reason || (!info.sha256 && before.damaged.has(path) ? DAMAGED_BEFORE : null) || (clashes.has(path) ? 'An older version of the app saved two different files under this name, and only one of them is here.' : null);
     if (data) files.set(path, data);
     if (reason) integrity.damaged.push({ path, reason });
     else integrity.ok += 1;
@@ -214,7 +214,8 @@ async function importZipBlob(blob, onProgress) {
     if (!name.startsWith('files/') || used.has(entry) || name.split('/').includes('..')) continue;
     const path = name.slice('files/'.length);
     // Older archives may hold files the index forgot; keep them for the next export.
-    const { data, reason } = await check(entry, {}, noop);
+    const { data, reason: found } = await check(entry, {}, noop);
+    const reason = found || (before.damaged.has(path) ? DAMAGED_BEFORE : null);
     if (data) files.set(path, data);
     if (reason) integrity.damaged.push({ path, reason });
     else integrity.extra.push({ path });
@@ -222,6 +223,8 @@ async function importZipBlob(blob, onProgress) {
   integrity.complete = !integrity.missing.length && !integrity.damaged.length && !integrity.truncated && !integrity.index.length;
   return new LoadedArchive(archive, files, integrity);
 }
+
+const DAMAGED_BEFORE = 'It was already damaged in the copy this one was made from.';
 
 function readLosses(losses) {
   if (!losses || typeof losses !== 'object') return {};

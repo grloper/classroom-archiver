@@ -17,7 +17,7 @@ import {
   listCourses, listTeachers, listTopics, listCourseWork, listCourseWorkMaterials,
   listAnnouncements, listMySubmissions, listRubrics, getMe, readList
 } from './classroomApi.js';
-import { fetchDriveItem, withExtension } from './driveApi.js';
+import { fetchDriveItem, joinTries, withExtension } from './driveApi.js';
 import { isAbort, abortError, sleep, stallWatch, readBlob } from './googleFetch.js';
 import { REASONS } from './reasons.js';
 import { layOutFiles } from './layout.js';
@@ -49,7 +49,7 @@ export async function scrapeClassroom({
   onProgress({ phase: 'discover', message: 'Finding your courses…' });
 
   const lists = [];
-  const discovered = await readList(() => listCourses(session, config.courseStates, { signal }), signal);
+  const { outcome: discovered } = await readOnce(cache, 'Courses', () => listCourses(session, config.courseStates, { signal }), signal, { anew: true });
   if (discovered.state === 'failed') throw new Error(`Could not read your list of courses. ${discovered.reason} ${discovered.help}`);
   if (discovered.state === 'partial') {
     const { items, received, ...record } = discovered;
@@ -77,7 +77,7 @@ export async function scrapeClassroom({
   // Tells a teacher from a student: a teacher also has drafts.
   let me = session.userId || null;
   if (!me && courses.length) {
-    const { items, received, ...record } = await readList(async () => [await getMe(session, { signal })], signal);
+    const { items, received, ...record } = (await readOnce(cache, 'Me', async () => [await getMe(session, { signal })], signal)).outcome;
     void received;
     me = items[0]?.id || null;
     if (!me) {
@@ -106,21 +106,27 @@ export async function scrapeClassroom({
   return { entities, files, lists, google, cache };
 }
 
+/** Reads a list, unless an earlier try read it whole (`anew` reads it all the same, and says when that fails). A try that got less than an earlier one does not replace it. */
+async function readOnce(cache, key, fn, signal, { anew = false } = {}) {
+  if (!anew && cache.lists.has(key)) return { outcome: cache.lists.get(key), again: true };
+  let outcome = await readList(fn, signal);
+  // Google may keep rubrics to teachers. That is its answer, not a failure of ours.
+  if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
+  if (outcome.code === 'rubrics_some') outcome.state = 'partial';
+  const earlier = cache.best.get(key);
+  if (outcome.state !== 'complete' && earlier?.count > outcome.count && !(anew && outcome.state === 'failed')) outcome = earlier;
+  if (['complete', 'partial'].includes(outcome.state)) cache.best.set(key, outcome);
+  if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
+  return { outcome, again: false };
+}
+
 async function readCourse({ session, course, me, signal, cache, entities, google, lists, warn }) {
   let teaching = false;
   const read = async (list, fn) => {
     const key = `${course.id}/${list}/${teaching ? 'teacher' : 'student'}`;
-    let outcome = cache.lists.get(key);
-    if (!outcome) {
-      outcome = await readList(fn, signal);
-      // Google may keep rubrics to teachers. That is its answer, not a failure of ours.
-      if (outcome.code === 'rubrics_refused') outcome.state = 'not_asked';
-      if (outcome.code === 'rubrics_some') outcome.state = 'partial';
-      const earlier = cache.best.get(key);
-      if (outcome.state !== 'complete' && earlier?.count > outcome.count) outcome = earlier;
-      if (outcome.state === 'partial') cache.best.set(key, outcome);
-      if (['complete', 'not_asked'].includes(outcome.state)) cache.lists.set(key, outcome);
-      else warn(`${list} in “${course.name || course.id}”: ${outcome.state === 'failed' ? 'could not be read' : `only ${outcome.count} could be read`}. ${outcome.reason}`);
+    const { outcome, again } = await readOnce(cache, key, fn, signal);
+    if (!again && !['complete', 'not_asked'].includes(outcome.state)) {
+      warn(`${list} in “${course.name || course.id}”: ${outcome.state === 'failed' ? 'could not be read' : `only ${outcome.count} could be read`}. ${outcome.reason}`);
     }
     const { items, received, ...record } = outcome;
     if (list === 'Topics') google.topics += received;
@@ -226,9 +232,9 @@ async function fetchAttachments({ session, entities, results, includeDrive, cach
     // The same file is often attached in several places. Fetch it once.
     if (!cache.items.has(key)) {
       const promise = fetchOne(session, attachment, cache.known.get(attachment.file_id), signal).then((result) => {
-        if (result.state === 'failed' && cache.best.has(key)) return cache.best.get(key);
-        if (result.state === 'partial') cache.best.set(key, result);
-        return result;
+        const joined = joinTries(cache.best.get(key), result);
+        if (joined.state === 'partial') cache.best.set(key, joined);
+        return joined;
       });
       cache.items.set(key, promise);
       // Forget it if another try could end differently.

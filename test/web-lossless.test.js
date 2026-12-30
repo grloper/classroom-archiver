@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 
 import { install, world, answer, rubric, ME } from '../testing/fake-classroom.js';
 import { scrapeClassroom, cacheFromArchive } from '../web/src/scraper/scrapeEngine.js';
-import { getFileMetadata, withExtension } from '../web/src/scraper/driveApi.js';
+import { getFileMetadata, joinTries, withExtension } from '../web/src/scraper/driveApi.js';
 import { googleFetch } from '../web/src/scraper/googleFetch.js';
 import { extractDriveFileId as webDriveId, extractAttachments as webAttachments, normalizeCourseWork } from '../web/src/scraper/normalize.js';
 import * as engineParser from '../src/parsers/classroom.js';
@@ -945,4 +945,86 @@ test('a changed index is still said in a copy for sharing, and repaired damage i
   const path = first.files.keys().next().value;
   const fixed = await exportZip({ ...first.archive, losses: { damaged: [path], index: [] } }, blobs(first.files), { integrity: { damaged: [], index: [] } });
   assert.equal((await fingerprint(fixed)).sha256, (await fingerprint(zip)).sha256);
+});
+
+test('two half tries at a document or a folder add up, and never mix two versions', async () => {
+  let round = 1;
+  let version = 'day-1';
+  const files = () => ({ doc: { mimeType: 'application/vnd.google-apps.document', modifiedTime: version }, dir: { mimeType: 'application/vnd.google-apps.folder' },
+    ...Object.fromEntries(['a', 'b', 'c'].map((id) => [id, { mimeType: 'text/plain', text: id }])) });
+  const google = install(tiny([driveFile('doc'), driveFile('dir')], (url, ctx) => {
+    if (url.pathname.endsWith('/export')) {
+      const wanted = round === 1 ? 'application/pdf' : 'wordprocessingml';
+      return url.searchParams.get('mimeType').includes(wanted) ? reply(`${version} ${wanted}`, 200, 'application/pdf') : refuse(503, 'backendError');
+    }
+    if (url.pathname === '/drive/v3/files') {
+      if (url.searchParams.get('pageToken')) return refuse(503, 'backendError');
+      return reply({ files: (round === 1 ? ['a', 'b'] : ['c']).map((id) => ({ id, name: id, mimeType: 'text/plain' })), nextPageToken: 'p2' });
+    }
+    return onDrive(files())(url, ctx);
+  }));
+  try {
+    const session = fakeSession(google);
+    const one = await scrapeClassroom({ session });
+    const states = (scraped) => attachments(assembleArchive(scraped, { generatedAt: WHEN })).map((a) => [a.title, a.status, a.downloaded_files.map((f) => f.label).join()]);
+    assert.deepEqual(states(one), [['doc', 'partial', 'pdf'], ['dir', 'partial', ''], ['a', 'complete', 'original'], ['b', 'complete', 'original']]);
+    round = 2;
+    const two = await scrapeClassroom({ session, cache: one.cache });
+    assert.deepEqual(states(two), [['doc', 'complete', 'pdf,docx'], ['dir', 'partial', ''], ['a', 'complete', 'original'], ['b', 'complete', 'original'], ['c', 'complete', 'original']]);
+    assert.match(attachments(assembleArchive(two, { generatedAt: WHEN }))[1].reason, /^Only 3 files of this folder could be listed\. (?!Only)/);
+
+    round = 1;
+    const early = await scrapeClassroom({ session });
+    round = 2;
+    version = 'day-2';
+    assert.deepEqual(states(await scrapeClassroom({ session, cache: early.cache }))[0], ['doc', 'partial', 'docx']);
+  } finally {
+    google.restore();
+  }
+});
+
+test('a copy from an earlier archive never takes the place of a newer one', async () => {
+  const text = (label) => ({ label, name: label, blob: new Blob([label]) });
+  const newer = { state: 'partial', files: [text('pdf')], google_type: 'application/vnd.google-apps.document', modified_at: 'day-2' };
+  const older = { state: 'partial', older: true, files: [text('pdf'), text('docx')], google_type: 'application/vnd.google-apps.document', modified_at: 'day-1' };
+  assert.equal(joinTries(newer, older), newer);
+  assert.equal(joinTries(older, newer), newer);
+  const again = { ...older };
+  assert.equal(joinTries(older, again), again); // Still marked as older, never as whole.
+});
+
+test('a retry that gets fewer classes keeps the classes that were there', async () => {
+  let pages = 3;
+  const google = install(tiny([], (url) => {
+    if (url.pathname !== '/v1/courses') return null;
+    const page = Number(url.searchParams.get('pageToken') || 1);
+    if (page > pages) return refuse(503, 'backendError');
+    return reply({ courses: [{ id: `c${page}`, name: `Class ${page}`, ownerId: 't' }], ...(page < 3 ? { nextPageToken: String(page + 1) } : {}) });
+  }));
+  try {
+    const session = fakeSession(google);
+    for (const [first, state] of [[2, 'partial'], [3, undefined]]) {
+      pages = first;
+      const one = await scrapeClassroom({ session });
+      pages = 1;
+      const two = await scrapeClassroom({ session, cache: one.cache });
+      assert.equal(two.entities.courses.length, first);
+      assert.equal(two.lists.find((l) => l.list === 'Courses')?.state, state);
+      pages = 0;
+      await assert.rejects(scrapeClassroom({ session, cache: one.cache }), /Could not read your list of courses/);
+    }
+  } finally {
+    google.restore();
+  }
+});
+
+test('damage to a file the index does not name is remembered in every later copy', async () => {
+  const { archive } = await importFile(new File([zip], 'a.zip'));
+  const files = new Map([...blobs(first.files), ['forgotten.txt', { blob: new Blob(['half']) }]]);
+  let copy = await exportZip(archive, files, { integrity: { damaged: [{ path: 'forgotten.txt', reason: 'x' }], index: [] } });
+  for (let round = 0; round < 2; round += 1) {
+    const loaded = await importFile(new File([copy], 'b.zip'));
+    assert.deepEqual(loaded.integrity.damaged.map((d) => d.path), ['forgotten.txt']);
+    copy = await exportZip(loaded.archive, new Map([...loaded.files].map(([path, blob]) => [path, { blob }])), { integrity: loaded.integrity });
+  }
 });

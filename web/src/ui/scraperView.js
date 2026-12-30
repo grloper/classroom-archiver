@@ -110,7 +110,7 @@ export function renderScraper(handlers) {
     busyElsewhere = true;
     updateStepStates();
     mount(signInBtn, [icon('spinner', { size: 17, class: 'spin' }), 'Signing in…']);
-    const person = session.userId;
+    const { userId: person, driveId: drive } = session;
     try {
       await session.signIn();
       localStorage.setItem(CLIENT_ID_KEY, cid); // Only one that works is worth remembering.
@@ -131,7 +131,7 @@ export function renderScraper(handlers) {
       picker.setLoading(true);
       try {
         const courseList = await listCourses(session, config.courseStates);
-        picker.setCourses(courseList);
+        picker.setCourses(courseList, { keep: person ? person === session.userId : Boolean(drive) && drive === session.driveId });
       } catch (err) {
         const why = explain(err);
         picker.setProblem(`Your courses could not be read. ${why.reason}`);
